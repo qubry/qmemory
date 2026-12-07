@@ -10,14 +10,21 @@
 - [x] Servidor MCP por stdio; `install claude|codex`; `sync` com git
 - [x] Testes unitários e de ponta a ponta
 
-## Próximos
+## Feito depois da 0.1.0
 
-- [ ] CI e binários nas Releases (macOS arm64/x86_64, Linux) com checksums
-- [ ] Homebrew tap `qubry/tap/qmemory`
+- [x] Homebrew tap `qubry/tap/qmemory` ([qubry/homebrew-tap](https://github.com/qubry/homebrew-tap)), compilando do código-fonte da tag
+
+## Próximos (nesta ordem)
+
+- [ ] `qmemory import` de CLAUDE.md, AGENTS.md, memórias do Claude Code e cofre do Obsidian (seletivo: Skills → procedural, MOCs e projetos → semantic, DailyLog → episodic)
+- [ ] Cofre do Obsidian como loja só de leitura: entra na busca sem ser copiado e sem decaimento
 - [ ] Hook de fim de sessão no Claude Code que sugere um resumo episódico (sem LLM: arquivos tocados, comandos)
 - [ ] Busca semântica opcional com embeddings locais (desligada por padrão)
 - [ ] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição
-- [ ] `qmemory import` de CLAUDE.md, AGENTS.md e memórias do Claude Code
 - [ ] Painel no QStudio e no QAgents (ver, editar e conferir memórias)
 - [ ] Servidor HTTP opcional para times sem git
 - [ ] Índice no QDBLite quando ele for público e tiver busca de texto
+
+## Depois
+
+- [ ] CI e binários nas Releases (macOS arm64/x86_64, Linux) com checksums; o tap passa a usar os binários

@@ -35,10 +35,17 @@ próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents o
 ## Instalação
 
 ```sh
-cargo install --git https://github.com/qubry/qmemory
+brew install qubry/tap/qmemory
 ```
 
-Requer Rust 1.88 ou mais novo. Binários prontos para macOS e Linux chegam nas
+Ou com o Rust 1.88 ou mais novo:
+
+```sh
+cargo install --git https://github.com/qubry/qmemory --tag v0.1.0
+```
+
+Por enquanto o Homebrew compila a partir do código-fonte (e instala o Rust na primeira vez).
+Binários prontos para macOS e Linux chegam depois nas
 [Releases](https://github.com/qubry/qmemory/releases).
 
 ## Em 1 minuto
