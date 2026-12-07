@@ -1,0 +1,14 @@
+# Novidades
+
+## 0.1.0 — 2026-12-07
+
+Primeira versão.
+
+- Memórias em Markdown, uma por arquivo, nos tipos `working`, `episodic`, `semantic` e `procedural`.
+- Lojas pessoal (`~/.qmemory`), do projeto (`.qmemory/`) e de time (repositório git).
+- Porteiro na escrita: segredos ocultados, portão de importância e confiança, junção de repetidas.
+- Busca com nota por relevância, confiança, recência e importância; `context` com orçamento de tokens.
+- Ciclo de conferência com `feedback`; correções com `--supersedes`.
+- Manutenção: validade, decaimento, substituídas e duplicadas, tudo para `.archive/`.
+- Servidor MCP (`qmemory mcp`) e `qmemory install claude|codex`.
+- `qmemory sync` para memória de projeto e de time.

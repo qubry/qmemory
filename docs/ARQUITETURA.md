@@ -1,0 +1,107 @@
+# Arquitetura do qmemory
+
+```
+ gatilhos de escrita          loja de memória                         contexto
+ ───────────────────          ───────────────────────────────────     ─────────────
+ pessoa (CLI)        ─┐       working → episodic → semantic → procedural
+ agente (MCP)        ─┼─► porteiro ─► arquivos .md ─► índice FTS5 ─► cabe no orçamento? ─► agente
+ ferramenta (--source tool) ┘   │                         ▲            (relevância + confiança
+ hook de sessão                 │                         │             + recência + importância)
+                                ▼                         │                   │
+                         segredos, portão,          manutenção          ⚠ conferir → feedback
+                         deduplicação, proveniência (TTL, decaimento,    (confirm / reject /
+                                                     duplicadas)          supersedes)
+```
+
+## Princípios
+
+1. **Os arquivos são a verdade.** Um `.md` por memória, com frontmatter YAML. O SQLite em
+   `~/.qmemory/index.db` é só um índice: a cada comando o qmemory compara caminho, data e tamanho
+   dos arquivos e atualiza o que mudou. Apagar o índice não perde nada (`qmemory reindex`).
+2. **Nada é apagado.** Esquecer, expirar, decair e deduplicar movem o arquivo para `.archive/`.
+   Nas lojas com git, o histórico guarda o resto.
+3. **Zero LLM.** Captura, busca, junção e manutenção são determinísticas. O modelo decide *o que*
+   lembrar; o qmemory decide *se entra* e *quando volta*.
+4. **Local.** Nenhuma chamada de rede. Times compartilham pelo git que já usam.
+
+## Módulos
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `src/memory.rs` | Tipos (`Kind`), proveniência (`Source`), frontmatter, confiança efetiva |
+| `src/store.rs` | Lojas `user`, `project` e `team:<nome>`; gravação atômica; arquivamento |
+| `src/index.rs` | SQLite: tabela `files`, FTS5 `fts` (unicode61, sem acentos), uso em `access` |
+| `src/policy.rs` | Porteiro: ocultação de segredos e portão de importância/confiança/tamanho |
+| `src/engine.rs` | Escrita com junção, busca com nota, contexto com orçamento, feedback, manutenção |
+| `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
+| `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
+| `src/config.rs` | `~/.qmemory/config.toml` |
+
+## Escrita
+
+1. **Segredos**: padrões conhecidos viram `[OCULTADO]` (título e corpo).
+2. **Portão**: tamanho (8 a 8000 caracteres), importância ≥ 0,2, confiança ≥ 0,3.
+3. **Confiança inicial pela fonte**: user 0,9 · agent 0,6 · tool 0,55 · import 0,5. Pelo MCP a
+   fonte é sempre `agent` ou `tool` e a confiança fica limitada a 0,85.
+4. **Junção**: busca as parecidas na mesma loja e no mesmo tipo; com semelhança de Jaccard
+   ≥ 0,75, a escrita atualiza a existente (texto novo, etiquetas somadas, confiança +0,05).
+5. **Substituição**: `supersedes` marca a antiga com `superseded_by`; ela sai da busca e é
+   arquivada pela manutenção depois de 30 dias.
+6. **Validade**: `--ttl`, ou 24 h para `working`.
+
+## Busca e orçamento
+
+- FTS5 com BM25 (peso 6 no título, 3 nas etiquetas, 1 no corpo), termos com prefixo e um radical
+  simples (plural em "s").
+- Nota = 0,55·relevância + 0,25·confiança + 0,10·recência + 0,10·importância. Sem consulta:
+  0,5·confiança + 0,2·recência + 0,3·importância.
+- Confiança efetiva = confiança × 0,5^(dias desde a última confirmação / meia-vida) × peso da fonte,
+  mais um bônus pequeno pelo uso (até 0,1).
+- `context` enche o orçamento pela nota (≈ 4 caracteres por token) e agrupa por tipo.
+- Abaixo de 0,35 de confiança efetiva, a memória vem com `stale: true` / ⚠.
+
+## Manutenção (`qmemory maintain`)
+
+| Regra | Padrão |
+|---|---|
+| Validade vencida | arquiva |
+| Substituída há mais de 30 dias | arquiva |
+| Confiança efetiva < 0,1 e 90 dias sem uso | arquiva |
+| Semelhança ≥ 0,85 na mesma loja e tipo | fica a de maior confiança, que herda etiquetas e importância |
+
+## Configuração
+
+```toml
+# ~/.qmemory/config.toml
+[user]
+name = "Ana"
+
+[policy]
+min_importance = 0.2
+min_confidence = 0.3
+min_chars = 8
+max_chars = 8000
+redact_secrets = true
+merge_similarity = 0.75
+
+[recall]
+budget_tokens = 1500
+min_score = 0.2
+weight_relevance = 0.55
+weight_trust = 0.25
+weight_recency = 0.10
+weight_importance = 0.10
+stale_below = 0.35
+
+[maintenance]
+archive_below = 0.1
+archive_idle_days = 90
+dedupe_similarity = 0.85
+superseded_keep_days = 30
+
+[[team]]
+name = "plataforma"
+path = "~/memoria-plataforma"
+```
+
+`QMEMORY_HOME` troca a pasta principal; `QMEMORY_AGENT` define o agente nas escritas pela CLI.

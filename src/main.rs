@@ -1,0 +1,538 @@
+//! qmemory: memória para IA, agentes e times. Da família Qubry.
+
+mod config;
+mod engine;
+mod index;
+mod integrate;
+mod mcp;
+mod memory;
+mod policy;
+mod store;
+mod util;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use engine::{Engine, Outcome, Verdict, Write};
+use memory::{Kind, Source};
+use std::io::Read;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "qmemory",
+    version,
+    about = "Memória para IA, agentes e times. Da família Qubry.",
+    after_help = "Lojas (--scope): user (pessoal), project (.qmemory no projeto, vai para o git) e team:<nome>.\n\
+                  Tipos (--type): semantic, procedural, episodic, working.\n\
+                  Mais em https://github.com/qubry/qmemory"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Prepara a memória pessoal, a do projeto (--project) ou a de um time (--team).
+    Init {
+        /// Cria .qmemory/ na raiz do projeto atual.
+        #[arg(long)]
+        project: bool,
+        /// Registra uma memória de time (um repositório git) com este nome.
+        #[arg(long, value_name = "NOME", requires = "path")]
+        team: Option<String>,
+        /// Pasta do repositório do time.
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Grava uma memória (o texto também pode vir pela entrada padrão).
+    #[command(visible_alias = "add")]
+    Remember {
+        text: Vec<String>,
+        #[arg(short = 't', long = "type", value_enum, default_value_t = Kind::Semantic)]
+        kind: Kind,
+        #[arg(long)]
+        title: Option<String>,
+        /// Etiqueta (pode repetir ou separar por vírgula).
+        #[arg(long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+        /// 0 a 1 (padrão 0.5).
+        #[arg(short, long)]
+        importance: Option<f64>,
+        /// 0 a 1 (padrão pela fonte: user 0.9, agent 0.6, tool 0.55).
+        #[arg(short, long)]
+        confidence: Option<f64>,
+        #[arg(long, value_enum, default_value_t = Source::User)]
+        source: Source,
+        /// Nome do agente que escreveu (ou $QMEMORY_AGENT).
+        #[arg(long, env = "QMEMORY_AGENT")]
+        agent: Option<String>,
+        #[arg(short, long)]
+        scope: Option<String>,
+        /// Validade: 30m, 24h, 7d, 2w.
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Id da memória que esta corrige ou substitui.
+        #[arg(long)]
+        supersedes: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Busca na memória.
+    #[command(visible_alias = "search")]
+    Recall {
+        query: Vec<String>,
+        #[arg(short = 't', long = "type", value_enum)]
+        kinds: Vec<Kind>,
+        #[arg(short, long)]
+        scope: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bloco em Markdown para o contexto de um agente, dentro do orçamento de tokens.
+    Context {
+        query: Vec<String>,
+        /// Máximo de tokens (padrão da config: 1500).
+        #[arg(short, long)]
+        budget: Option<usize>,
+        /// Modo hook: nunca falha e não imprime nada se a memória estiver vazia.
+        #[arg(long)]
+        hook: bool,
+    },
+    /// Mostra uma memória inteira.
+    Show { id: String },
+    /// Lista as memórias mais recentes.
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(short = 't', long = "type", value_enum)]
+        kinds: Vec<Kind>,
+        #[arg(short, long)]
+        scope: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confirma ou rejeita uma memória (o ciclo de conferência).
+    Feedback {
+        id: String,
+        #[arg(value_enum)]
+        verdict: Verdict,
+    },
+    /// Arquiva uma memória (vai para .archive/, nada é apagado).
+    Forget { id: String },
+    /// Manutenção: validade, decaimento, substituídas e duplicadas.
+    Maintain {
+        /// Só mostra o que seria feito.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Commita (e no time, faz pull e push) as memórias compartilhadas.
+    Sync {
+        /// Também faz push da memória do projeto.
+        #[arg(long)]
+        push: bool,
+    },
+    /// Servidor MCP por stdio, para Claude Code, Codex, QStudio, QAgents e outros.
+    Mcp,
+    /// Liga o qmemory a um agente.
+    Install {
+        #[arg(value_enum)]
+        agent: Agent,
+        /// Aplica as mudanças (sem isto, só mostra).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Números da memória.
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refaz o índice a partir dos arquivos.
+    Reindex,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Agent {
+    Claude,
+    Codex,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let hook = matches!(cli.cmd, Cmd::Context { hook: true, .. });
+    if let Err(e) = run(cli) {
+        if hook {
+            // Um hook com erro não pode travar a sessão do agente.
+            std::process::exit(0);
+        }
+        eprintln!("qmemory: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn joined(words: &[String]) -> String {
+    words.join(" ")
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    match cli.cmd {
+        Cmd::Mcp => mcp::serve(),
+        Cmd::Install {
+            agent: Agent::Claude,
+            apply,
+        } => integrate::install_claude(apply),
+        Cmd::Install {
+            agent: Agent::Codex,
+            apply,
+        } => integrate::install_codex(apply),
+        Cmd::Init {
+            project,
+            team,
+            path,
+        } => cmd_init(&cwd, project, team, path),
+        Cmd::Remember {
+            text,
+            kind,
+            title,
+            tags,
+            importance,
+            confidence,
+            source,
+            agent,
+            scope,
+            ttl,
+            supersedes,
+            json,
+        } => {
+            let mut text = joined(&text);
+            if text.trim().is_empty() || text.trim() == "-" {
+                std::io::stdin()
+                    .read_to_string(&mut text)
+                    .context("lendo a entrada padrão")?;
+                text = text.trim_start_matches('-').to_string();
+            }
+            if text.trim().is_empty() {
+                bail!("informe o texto: qmemory remember \"...\" (ou pela entrada padrão)");
+            }
+            let ttl = ttl.map(|t| util::parse_duration(&t)).transpose()?;
+            let mut eng = Engine::open(&cwd)?;
+            let out = eng.remember(Write {
+                text,
+                title,
+                kind,
+                tags,
+                importance,
+                confidence,
+                source,
+                agent,
+                store: scope,
+                ttl,
+                supersedes,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                match &out {
+                    Outcome::Admitted {
+                        id,
+                        store,
+                        path,
+                        redacted,
+                    } => {
+                        println!("✓ gravada {id} em {store}\n  {}", path.display());
+                        if *redacted > 0 {
+                            println!("  {redacted} segredo(s) ocultado(s) antes de gravar");
+                        }
+                    }
+                    Outcome::Merged {
+                        id,
+                        store,
+                        similarity,
+                        redacted,
+                        ..
+                    } => {
+                        println!(
+                            "✓ juntada com {id} em {store} ({:.0}% igual)",
+                            similarity * 100.0
+                        );
+                        if *redacted > 0 {
+                            println!("  {redacted} segredo(s) ocultado(s) antes de gravar");
+                        }
+                    }
+                    Outcome::Rejected { reason } => {
+                        eprintln!("✗ não gravada: {reason}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Recall {
+            query,
+            kinds,
+            scope,
+            limit,
+            json,
+        } => {
+            let eng = Engine::open(&cwd)?;
+            let hits = eng.recall(&joined(&query), &kinds, scope.as_deref(), limit)?;
+            eng.touch(&hits)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+                return Ok(());
+            }
+            if hits.is_empty() {
+                println!("Nada encontrado.");
+            }
+            for h in hits {
+                let warn = if h.stale { " ⚠ conferir" } else { "" };
+                println!(
+                    "{} {:.2}  {}  [{} · {} · {} · conf {:.2}]{}",
+                    &h.id[..10],
+                    h.score,
+                    h.title,
+                    h.store,
+                    h.kind.as_str(),
+                    h.source.as_str(),
+                    h.confidence,
+                    warn
+                );
+                let auto =
+                    engine::title_is_prefix(&h.title, &h.body) && h.body.lines().count() <= 1;
+                if util::fold(h.body.trim()) != util::fold(&h.title) && !auto {
+                    for l in h.body.lines().take(4) {
+                        println!("             {l}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Context {
+            query,
+            budget,
+            hook,
+        } => {
+            let eng = Engine::open(&cwd)?;
+            let (text, _) = eng.context(&joined(&query), budget)?;
+            if text.is_empty() {
+                if !hook {
+                    println!("Memória vazia por enquanto.");
+                }
+            } else {
+                print!("{text}");
+            }
+            Ok(())
+        }
+        Cmd::Show { id } => {
+            let eng = Engine::open(&cwd)?;
+            let e = eng.resolve(&id)?;
+            println!("# {}  ({})\n", e.path.display(), eng.store_name(&e.root));
+            print!("{}", e.memory.render());
+            println!(
+                "\nconfiança efetiva hoje: {:.2}",
+                e.memory.effective_confidence(chrono::Utc::now())
+            );
+            Ok(())
+        }
+        Cmd::List {
+            kinds,
+            scope,
+            limit,
+            json,
+        } => {
+            let eng = Engine::open(&cwd)?;
+            let list = eng.list(&kinds, scope.as_deref(), limit)?;
+            if json {
+                let v: Vec<_> = list
+                    .iter()
+                    .map(|e| serde_json::json!({"store": eng.store_name(&e.root), "path": e.path, "meta": e.memory.meta, "body": e.memory.body}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            if list.is_empty() {
+                println!("Memória vazia. Comece com: qmemory remember \"...\"");
+            }
+            for e in list {
+                let m = &e.memory.meta;
+                println!(
+                    "{}  {:<10} {:<8} {}  {}",
+                    &m.id[..10],
+                    m.kind.as_str(),
+                    eng.store_name(&e.root),
+                    m.updated.format("%Y-%m-%d"),
+                    m.title
+                );
+            }
+            Ok(())
+        }
+        Cmd::Feedback { id, verdict } => {
+            let mut eng = Engine::open(&cwd)?;
+            let (m, archived) = eng.feedback(&id, verdict)?;
+            if archived {
+                println!("✓ {} arquivada (confiança baixa demais)", m.meta.id);
+            } else {
+                println!("✓ {}: confiança {:.2}", m.meta.id, m.meta.confidence);
+            }
+            Ok(())
+        }
+        Cmd::Forget { id } => {
+            let mut eng = Engine::open(&cwd)?;
+            let (m, dest) = eng.forget(&id)?;
+            println!("✓ {} arquivada em {}", m.meta.id, dest.display());
+            Ok(())
+        }
+        Cmd::Maintain { dry_run, json } => {
+            let mut eng = Engine::open(&cwd)?;
+            let actions = eng.maintain(dry_run)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&actions)?);
+                return Ok(());
+            }
+            if actions.is_empty() {
+                println!("Nada a fazer: a memória está em ordem.");
+            }
+            for a in &actions {
+                println!(
+                    "{:<10} {}  {:<8} {}  ({})",
+                    a.action,
+                    &a.id[..10],
+                    a.store,
+                    a.title,
+                    a.reason
+                );
+            }
+            if dry_run && !actions.is_empty() {
+                println!("\nSimulação: nada foi alterado.");
+            }
+            Ok(())
+        }
+        Cmd::Sync { push } => {
+            let eng = Engine::open(&cwd)?;
+            let mut any = false;
+            for s in eng
+                .stores
+                .iter()
+                .filter(|s| s.scope != store::Scope::User && s.exists())
+            {
+                any = true;
+                match integrate::sync_store(s, &eng.author, push) {
+                    Ok(r) => println!("✓ {}: {r}", s.name),
+                    Err(e) => println!("✗ {}: {e:#}", s.name),
+                }
+            }
+            if !any {
+                println!("Nenhuma memória de projeto ou de time por aqui.");
+            }
+            Ok(())
+        }
+        Cmd::Stats { json } => {
+            let eng = Engine::open(&cwd)?;
+            let mut rows = Vec::new();
+            for s in eng.stores.iter() {
+                if !s.exists() {
+                    continue;
+                }
+                let all = eng.list(&[], Some(&s.name), usize::MAX)?;
+                let count = |k: Kind| all.iter().filter(|e| e.memory.meta.kind == k).count();
+                rows.push(serde_json::json!({
+                    "store": s.name, "path": s.root, "total": all.len(),
+                    "semantic": count(Kind::Semantic), "procedural": count(Kind::Procedural),
+                    "episodic": count(Kind::Episodic), "working": count(Kind::Working),
+                }));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else {
+                println!(
+                    "{:<14} {:>6} {:>9} {:>11} {:>9} {:>8}",
+                    "loja", "total", "semantic", "procedural", "episodic", "working"
+                );
+                for r in &rows {
+                    println!(
+                        "{:<14} {:>6} {:>9} {:>11} {:>9} {:>8}",
+                        r["store"].as_str().unwrap_or(""),
+                        r["total"].as_u64().unwrap_or(0),
+                        r["semantic"].as_u64().unwrap_or(0),
+                        r["procedural"].as_u64().unwrap_or(0),
+                        r["episodic"].as_u64().unwrap_or(0),
+                        r["working"].as_u64().unwrap_or(0)
+                    );
+                }
+                println!("\npasta: {}", eng.home.display());
+            }
+            Ok(())
+        }
+        Cmd::Reindex => {
+            let mut eng = Engine::open(&cwd)?;
+            let n = eng.reindex()?;
+            println!("✓ índice refeito: {n} memória(s)");
+            Ok(())
+        }
+    }
+}
+
+fn cmd_init(
+    cwd: &std::path::Path,
+    project: bool,
+    team: Option<String>,
+    path: Option<PathBuf>,
+) -> Result<()> {
+    let home = config::home()?;
+    let mut cfg = config::Config::load(&home)?;
+    let user = store::user_store(&home);
+    user.init()?;
+    if !config::Config::path(&home).exists() {
+        cfg.save(&home)?;
+    }
+    println!("✓ memória pessoal em {}", user.root.display());
+    if project {
+        let root = store::project_root(cwd).join(".qmemory");
+        let s = store::Store {
+            name: "project".into(),
+            scope: store::Scope::Project,
+            root,
+        };
+        s.init()?;
+        println!(
+            "✓ memória do projeto em {} (commite esta pasta para dividir com o time)",
+            s.root.display()
+        );
+    }
+    if let (Some(name), Some(path)) = (team, path) {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            bail!("nome de time inválido: {name}");
+        }
+        let path = config::expand(&path);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            cwd.join(path)
+        };
+        let s = store::Store {
+            name: format!("team:{name}"),
+            scope: store::Scope::Team,
+            root: path.clone(),
+        };
+        s.init()?;
+        cfg.teams.retain(|t| t.name != name);
+        cfg.teams.push(config::TeamCfg {
+            name: name.clone(),
+            path,
+        });
+        cfg.save(&home)?;
+        println!("✓ memória do time {name} em {}", s.root.display());
+        if !s.root.join(".git").exists() {
+            println!(
+                "  dica: transforme a pasta num repositório git com remoto para o time sincronizar (qmemory sync)"
+            );
+        }
+    }
+    Ok(())
+}

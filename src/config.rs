@@ -1,0 +1,152 @@
+//! Configuração em `~/.qmemory/config.toml` (ou `$QMEMORY_HOME/config.toml`).
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub user: UserCfg,
+    pub policy: Policy,
+    pub recall: RecallCfg,
+    pub maintenance: Maintenance,
+    #[serde(rename = "team", skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<TeamCfg>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserCfg {
+    /// Nome gravado como autor. Sem ele, vale o `git config user.name` e depois `$USER`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Memória compartilhada por um time: um repositório git com memórias.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TeamCfg {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Política de escrita (o porteiro).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Policy {
+    pub min_importance: f64,
+    pub min_confidence: f64,
+    pub min_chars: usize,
+    pub max_chars: usize,
+    pub redact_secrets: bool,
+    /// A partir desta semelhança (0–1) uma escrita nova se junta à memória existente.
+    pub merge_similarity: f64,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            min_importance: 0.2,
+            min_confidence: 0.3,
+            min_chars: 8,
+            max_chars: 8_000,
+            redact_secrets: true,
+            merge_similarity: 0.75,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecallCfg {
+    /// Orçamento padrão, em tokens, do bloco injetado no contexto.
+    pub budget_tokens: usize,
+    /// Nota mínima para entrar no resultado.
+    pub min_score: f64,
+    pub weight_relevance: f64,
+    pub weight_trust: f64,
+    pub weight_recency: f64,
+    pub weight_importance: f64,
+    /// Abaixo desta confiança efetiva a memória vem marcada para conferir.
+    pub stale_below: f64,
+}
+
+impl Default for RecallCfg {
+    fn default() -> Self {
+        RecallCfg {
+            budget_tokens: 1_500,
+            min_score: 0.2,
+            weight_relevance: 0.55,
+            weight_trust: 0.25,
+            weight_recency: 0.10,
+            weight_importance: 0.10,
+            stale_below: 0.35,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Maintenance {
+    /// Arquiva memórias com confiança efetiva abaixo disto...
+    pub archive_below: f64,
+    /// ...e sem uso há este número de dias.
+    pub archive_idle_days: i64,
+    /// Semelhança a partir da qual duas memórias são consideradas duplicadas.
+    pub dedupe_similarity: f64,
+    /// Arquiva memórias substituídas depois deste número de dias.
+    pub superseded_keep_days: i64,
+}
+
+impl Default for Maintenance {
+    fn default() -> Self {
+        Maintenance {
+            archive_below: 0.1,
+            archive_idle_days: 90,
+            dedupe_similarity: 0.85,
+            superseded_keep_days: 30,
+        }
+    }
+}
+
+/// Pasta principal: `$QMEMORY_HOME` ou `~/.qmemory`.
+pub fn home() -> Result<PathBuf> {
+    if let Some(h) = std::env::var_os("QMEMORY_HOME") {
+        return Ok(PathBuf::from(h));
+    }
+    Ok(dirs::home_dir()
+        .context("não achei a pasta do usuário")?
+        .join(".qmemory"))
+}
+
+pub fn expand(p: &Path) -> PathBuf {
+    if let Ok(rest) = p.strip_prefix("~")
+        && let Some(h) = dirs::home_dir()
+    {
+        return h.join(rest);
+    }
+    p.to_path_buf()
+}
+
+impl Config {
+    pub fn path(home: &Path) -> PathBuf {
+        home.join("config.toml")
+    }
+
+    pub fn load(home: &Path) -> Result<Config> {
+        let path = Config::path(home);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text)
+                .with_context(|| format!("config inválida em {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e).with_context(|| format!("lendo {}", path.display())),
+        }
+    }
+
+    pub fn save(&self, home: &Path) -> Result<()> {
+        std::fs::create_dir_all(home)?;
+        let text = toml::to_string_pretty(self)?;
+        std::fs::write(Config::path(home), text)?;
+        Ok(())
+    }
+}

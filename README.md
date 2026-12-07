@@ -1,0 +1,198 @@
+<h1 align="center">qmemory</h1>
+
+<p align="center">
+  <b>Memória para IA, agentes e times.</b> <i>Build beyond code.</i><br>
+  O que o seu agente aprendeu ontem, o time inteiro sabe hoje.<br>
+  <a href="https://qubry.dev"><b>qubry.dev</b></a> ·
+  <a href="docs/ARQUITETURA.md">Arquitetura</a> ·
+  <a href="CHANGELOG.md">Novidades</a>
+</p>
+
+---
+
+Agentes de IA esquecem tudo quando a sessão acaba. O **qmemory** guarda o que vale a pena lembrar
+(fatos, preferências, receitas, o que aconteceu) e devolve só o que cabe e o que é confiável na
+próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents ou qualquer cliente MCP.
+
+- **Arquivos que são seus.** Cada memória é um `.md` com metadados no topo. Dá para ler, editar,
+  revisar em PR e versionar no git. O índice (SQLite FTS5) é derivado e se refaz sozinho.
+- **Quatro tipos de memória.** `working` (tarefa em andamento), `episodic` (o que aconteceu),
+  `semantic` (fatos e preferências) e `procedural` (como fazer).
+- **Porteiro na escrita.** Segredos são ocultados antes de gravar, textos fracos são barrados e
+  memórias repetidas se juntam à existente em vez de duplicar.
+- **Confiança com proveniência.** O que uma pessoa escreveu pesa mais que a conclusão de um agente,
+  que pesa mais que a saída de uma ferramenta. Pelo MCP, um agente nunca grava como pessoa.
+- **Cabe no orçamento.** `qmemory context --budget 1500` monta um bloco em Markdown com o que é
+  mais relevante, confiável e recente, dentro do limite de tokens.
+- **Ciclo de conferência.** Memória antiga ou de baixa confiança vem marcada com ⚠; o agente confere
+  e responde com `confirm` ou `reject`. Correções substituem a versão antiga (`supersedes`).
+- **Manutenção.** Validade (TTL), decaimento da confiança com o tempo, arquivamento do que ficou
+  velho e sem uso, e junção de duplicadas. Nada é apagado: tudo vai para `.archive/`.
+- **Para times.** A memória do projeto mora em `.qmemory/` e vai junto com o código. A memória do
+  time é um repositório git próprio, sincronizado com `qmemory sync`.
+- **Zero LLM, zero nuvem, zero telemetria.** Um binário em Rust. Nenhuma chamada de rede.
+
+## Instalação
+
+```sh
+cargo install --git https://github.com/qubry/qmemory
+```
+
+Requer Rust 1.88 ou mais novo. Binários prontos para macOS e Linux chegam nas
+[Releases](https://github.com/qubry/qmemory/releases).
+
+## Em 1 minuto
+
+```sh
+qmemory init --project          # memória pessoal + .qmemory/ no projeto atual
+
+qmemory remember "O projeto usa pnpm, nunca npm" --tag build
+qmemory remember "Deploy: make deploy e conferir /health" -t procedural --title "Como fazer deploy"
+qmemory remember "Investigando o bug do login no Safari" -t working      # vale 24h
+
+qmemory recall deploy           # busca
+qmemory context --budget 800    # bloco pronto para o contexto do agente
+```
+
+```
+## Memória (qmemory)
+Contexto lembrado de sessões anteriores. Itens com ⚠ são antigos ou de baixa confiança: ...
+
+### Trabalho em andamento
+- **Investigando o bug do login no Safari** `[01M978C9FF · project · user · confiança 0.90 · 2026-12-07]`
+
+### Procedimentos
+- **Como fazer deploy**: Deploy: make deploy e conferir /health `[01M978C9CQ · project · user · confiança 0.90 · 2026-12-07]`
+
+### Fatos e preferências
+- **O projeto usa pnpm, nunca npm** `[01M978C9BS · project · user · confiança 0.90 · 2026-12-07]`
+```
+
+## Ligando aos agentes
+
+```sh
+qmemory install claude --apply   # MCP no Claude Code + hook SessionStart com o contexto
+qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
+```
+
+Sem `--apply`, o comando só mostra o que faria. Qualquer outro cliente MCP usa `qmemory mcp`
+(stdio). No QStudio e no QAgents, adicione o servidor `qmemory` com o comando `qmemory mcp`.
+
+Ferramentas MCP:
+
+| Ferramenta | Para quê |
+|---|---|
+| `memory_recall` | Buscar o que já se sabe sobre um assunto |
+| `memory_context` | Bloco em Markdown dentro de um orçamento de tokens |
+| `memory_remember` | Gravar (passa pelo porteiro) |
+| `memory_feedback` | Confirmar ou rejeitar uma memória |
+| `memory_forget` | Arquivar |
+| `memory_list` | Listar as mais recentes |
+
+## Lojas: pessoal, projeto e time
+
+| Loja | Onde | Compartilhada |
+|---|---|---|
+| `user` | `~/.qmemory/memories` | Não |
+| `project` | `<projeto>/.qmemory` | Pelo git do projeto |
+| `team:<nome>` | Repositório git do time | `qmemory sync` (commit, pull --rebase, push) |
+
+```sh
+git clone git@github.com:minha-empresa/memoria-plataforma.git ~/memoria-plataforma
+qmemory init --team plataforma --path ~/memoria-plataforma
+qmemory remember "Toda migração de banco precisa de revisão de duas pessoas" --scope team
+qmemory sync
+```
+
+A busca olha todas as lojas visíveis ao mesmo tempo. Cada memória é um arquivo com nome único
+(ULID), então duas pessoas gravando ao mesmo tempo não geram conflito no git. A memória `working`
+fica fora do git (`.gitignore`).
+
+## Comandos
+
+| Comando | O que faz |
+|---|---|
+| `init [--project] [--team NOME --path PASTA]` | Prepara as lojas |
+| `remember TEXTO` (`add`) | Grava. Opções: `-t tipo`, `--title`, `--tag`, `-i importância`, `-c confiança`, `--source`, `--scope`, `--ttl 7d`, `--supersedes ID` |
+| `recall CONSULTA` (`search`) | Busca. `-t`, `--scope`, `-n`, `--json` |
+| `context [CONSULTA] [--budget N] [--hook]` | Bloco para o contexto |
+| `show ID` · `list` (`ls`) | Ver uma memória · listar |
+| `feedback ID confirm\|reject` | Ciclo de conferência |
+| `forget ID` | Arquiva |
+| `maintain [--dry-run]` | TTL, decaimento, substituídas e duplicadas |
+| `sync [--push]` | Git das lojas de projeto e de time |
+| `mcp` | Servidor MCP por stdio |
+| `install claude\|codex [--apply]` | Liga aos agentes |
+| `stats` · `reindex` | Números · refaz o índice |
+
+IDs aceitam só o começo (a partir de 4 caracteres).
+
+## Uma memória por dentro
+
+```markdown
+---
+id: 01M978C9CQZX67TQH5Y0RSR24Z
+type: procedural
+title: Como fazer deploy
+tags:
+- deploy
+source: user
+author: ana
+importance: 0.9
+confidence: 0.9
+created: 2026-12-07T03:22:24Z
+updated: 2026-12-07T03:22:24Z
+---
+
+Deploy: `make deploy` e conferir `/health`.
+```
+
+Mude o arquivo à mão quando quiser: o qmemory percebe na próxima chamada.
+
+## Como a nota é calculada
+
+```
+nota = 0,55 × relevância (BM25)  +  0,25 × confiança  +  0,10 × recência  +  0,10 × importância
+confiança = confiança gravada × 0,5^(idade / meia-vida do tipo) × peso da fonte
+```
+
+Meia-vida: working 1 dia, episodic 30, semantic 180, procedural 365. Peso da fonte: user 1,0,
+agent 0,75, tool 0,65, import 0,55. Pesos e limites ficam em `~/.qmemory/config.toml`; veja
+[docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+
+## Segurança
+
+- Chaves de API (Anthropic, OpenAI, GitHub, AWS, Google, Slack), JWTs, chaves privadas, senhas
+  em URLs de banco e atribuições como `API_TOKEN=...` ou `senha: ...` viram `[OCULTADO]` antes de
+  chegar ao disco.
+- Pelo MCP o agente grava como `agent` ou `tool`, com confiança no máximo 0,85. Só uma pessoa,
+  pela linha de comando ou pelo `feedback`, leva uma memória além disso.
+- Nada sai da sua máquina. O `sync` usa o seu git e os seus remotos.
+
+Encontrou um problema de segurança? Fale direto com o autor em [edgo.app.br](https://edgo.app.br),
+sem abrir issue pública.
+
+## Família Qubry
+
+O qmemory é o primeiro projeto de código aberto da [Qubry](https://qubry.dev), ao lado do QStudio,
+QAgents, QTerminal, QCountCode e QDBLite.
+
+Inspirado no [ai-memory](https://github.com/akitaonrails/ai-memory) de Fabio Akita (Markdown como
+fonte da verdade, índice derivado, memória para times) e na anatomia de sistemas de memória
+(gatilhos de escrita → quatro tipos → orçamento por confiança e recência → porteiro → manutenção).
+Nenhum código foi copiado.
+
+## English
+
+**qmemory** is persistent memory for AI agents and teams: one Rust binary, Markdown files as the
+source of truth (git-friendly), a derived SQLite FTS5 index, four memory types
+(working/episodic/semantic/procedural), a write gatekeeper (secret redaction, importance and
+confidence gates, merge-on-write dedupe), provenance-weighted trust, token-budgeted context
+injection, a verify/feedback loop, and maintenance (TTL, confidence decay, dedupe). It speaks MCP
+over stdio (`qmemory mcp`) and installs into Claude Code and Codex with `qmemory install`. Teams
+share memory through a git repository (`qmemory sync`). No LLM calls, no network, no telemetry.
+The CLI and docs are in Brazilian Portuguese; contributions in English are welcome.
+
+## Licença
+
+[MIT](LICENSE) © 2026 Ederson Melo

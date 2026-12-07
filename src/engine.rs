@@ -1,0 +1,667 @@
+//! O motor: escrita (com o porteiro), busca com orçamento, retorno de uso e manutenção.
+
+use crate::config::{self, Config};
+use crate::index::{Entry, Index};
+use crate::memory::{Kind, Memory, Meta, Source};
+use crate::policy;
+use crate::store::{self, Scope, Store};
+use crate::util;
+use anyhow::{Result, bail};
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+pub struct Engine {
+    pub cfg: Config,
+    pub home: PathBuf,
+    pub stores: Vec<Store>,
+    pub index: Index,
+    pub author: String,
+}
+
+/// Pedido de escrita.
+#[derive(Clone, Debug)]
+pub struct Write {
+    pub text: String,
+    pub title: Option<String>,
+    pub kind: Kind,
+    pub tags: Vec<String>,
+    pub importance: Option<f64>,
+    pub confidence: Option<f64>,
+    pub source: Source,
+    pub agent: Option<String>,
+    pub store: Option<String>,
+    pub ttl: Option<Duration>,
+    pub supersedes: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "lowercase")]
+pub enum Outcome {
+    /// Entrou como memória nova.
+    Admitted {
+        id: String,
+        store: String,
+        path: PathBuf,
+        redacted: usize,
+    },
+    /// Era parecida com uma existente: as duas viraram uma só.
+    Merged {
+        id: String,
+        store: String,
+        path: PathBuf,
+        similarity: f64,
+        redacted: usize,
+    },
+    /// Barrada pelo porteiro.
+    Rejected { reason: String },
+}
+
+/// Uma memória com a nota da busca.
+#[derive(Clone, Debug, Serialize)]
+pub struct Hit {
+    pub id: String,
+    pub store: String,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub source: Source,
+    pub author: Option<String>,
+    pub agent: Option<String>,
+    pub score: f64,
+    pub relevance: f64,
+    pub trust: f64,
+    pub confidence: f64,
+    pub updated: DateTime<Utc>,
+    /// Antiga ou de baixa confiança: conferir antes de usar.
+    pub stale: bool,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Verdict {
+    /// Continua valendo: sobe a confiança e reinicia o decaimento.
+    Confirm,
+    /// Errada ou desatualizada: derruba a confiança (e arquiva se ficar baixa).
+    Reject,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MaintenanceAction {
+    pub action: &'static str,
+    pub id: String,
+    pub store: String,
+    pub title: String,
+    pub reason: String,
+}
+
+impl Engine {
+    pub fn open(cwd: &Path) -> Result<Engine> {
+        let home = config::home()?;
+        let cfg = Config::load(&home)?;
+        let stores = store::discover(&cfg, &home, cwd);
+        let mut index = Index::open(&home.join("index.db"))?;
+        let live: Vec<Store> = stores.iter().filter(|s| s.exists()).cloned().collect();
+        index.sync(&live)?;
+        let author = cfg.user.name.clone().unwrap_or_else(default_author);
+        Ok(Engine {
+            cfg,
+            home,
+            stores,
+            index,
+            author,
+        })
+    }
+
+    pub fn reindex(&mut self) -> Result<usize> {
+        self.index.clear()?;
+        let live: Vec<Store> = self.stores.iter().filter(|s| s.exists()).cloned().collect();
+        self.index.sync(&live)
+    }
+
+    fn roots(&self, only: Option<&str>) -> Result<Vec<String>> {
+        Ok(match only {
+            Some(name) => vec![store::select(&self.stores, name)?.key()],
+            None => self
+                .stores
+                .iter()
+                .filter(|s| s.exists())
+                .map(Store::key)
+                .collect(),
+        })
+    }
+
+    pub fn store_name(&self, root: &str) -> String {
+        self.stores
+            .iter()
+            .find(|s| s.key() == root)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| root.to_string())
+    }
+
+    fn store_of(&self, e: &Entry) -> Result<&Store> {
+        self.stores
+            .iter()
+            .find(|s| s.key() == e.root)
+            .ok_or_else(|| anyhow::anyhow!("loja não encontrada para {}", e.path.display()))
+    }
+
+    // ---------------------------------------------------------------- escrita
+
+    pub fn remember(&mut self, w: Write) -> Result<Outcome> {
+        let now = Utc::now();
+        let target = match &w.store {
+            Some(name) => store::select(&self.stores, name)?.clone(),
+            None => store::default_write(&self.stores).clone(),
+        };
+        if !target.exists() {
+            if target.scope == Scope::User {
+                target.init()?;
+            } else {
+                bail!(
+                    "a loja {} não existe em {} (rode qmemory init)",
+                    target.name,
+                    target.root.display()
+                );
+            }
+        }
+
+        // 1. Segredos nunca entram.
+        let (mut body, mut redacted) = (w.text.trim().to_string(), 0);
+        let mut title = w
+            .title
+            .clone()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        if self.cfg.policy.redact_secrets {
+            let (b, n) = policy::redact(&body);
+            body = b;
+            redacted += n;
+            if let Some(t) = &title {
+                let (t2, n2) = policy::redact(t);
+                title = Some(t2);
+                redacted += n2;
+            }
+        }
+
+        // 2. Portão: importância e confiança (a confiança padrão vem da fonte).
+        let importance = w.importance.unwrap_or(0.5);
+        let confidence = w
+            .confidence
+            .unwrap_or_else(|| w.source.default_confidence());
+        if let Err(reason) = policy::gate(&self.cfg.policy, &body, importance, confidence) {
+            return Ok(Outcome::Rejected { reason });
+        }
+        let title = title.unwrap_or_else(|| util::first_line(&body, 80));
+        let mut tags: Vec<String> = w
+            .tags
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        let expires = w.ttl.or_else(|| w.kind.default_ttl()).map(|d| now + d);
+
+        // 3. Deduplicação na entrada: parecida demais com uma existente? Junta.
+        if w.supersedes.is_none() {
+            let probe = format!("{title}\n{body}");
+            let mine = util::term_set(&probe);
+            let candidates = self.index.search(&probe, &[target.key()], &[w.kind], 25)?;
+            let best = candidates
+                .into_iter()
+                .filter(|(e, _)| e.memory.is_active(now))
+                .map(|(e, _)| {
+                    let theirs =
+                        util::term_set(&format!("{}\n{}", e.memory.meta.title, e.memory.body));
+                    (util::jaccard(&mine, &theirs), e)
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((sim, e)) = best
+                && sim >= self.cfg.policy.merge_similarity
+            {
+                let mut m = e.memory.clone();
+                m.meta.confidence = (m.meta.confidence.max(confidence) + 0.05).min(1.0);
+                m.meta.importance = m.meta.importance.max(importance);
+                m.meta.updated = now;
+                for t in tags {
+                    if !m.meta.tags.contains(&t) {
+                        m.meta.tags.push(t);
+                    }
+                }
+                m.meta.tags.sort();
+                if expires.is_some() || m.meta.expires.is_some() {
+                    m.meta.expires = match (m.meta.expires, expires) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        _ => None,
+                    };
+                }
+                // O texto mais novo vence: é o retrato mais atual.
+                m.body = body;
+                let path = target.write(&m, Some(&e.path))?;
+                self.index.sync(std::slice::from_ref(&target))?;
+                return Ok(Outcome::Merged {
+                    id: m.meta.id,
+                    store: target.name,
+                    path,
+                    similarity: sim,
+                    redacted,
+                });
+            }
+        }
+
+        let id = ulid::Ulid::generate().to_string();
+        let mut supersedes = Vec::new();
+        if let Some(old) = &w.supersedes {
+            let e = self.resolve(old)?;
+            let mut om = e.memory.clone();
+            om.meta.superseded_by = Some(id.clone());
+            let st = self.store_of(&e)?.clone();
+            st.write(&om, Some(&e.path))?;
+            self.index.sync(std::slice::from_ref(&st))?;
+            supersedes.push(om.meta.id);
+        }
+        let m = Memory {
+            meta: Meta {
+                id: id.clone(),
+                kind: w.kind,
+                title,
+                tags,
+                source: w.source,
+                author: Some(self.author.clone()),
+                agent: w.agent,
+                importance,
+                confidence,
+                created: now,
+                updated: now,
+                expires,
+                supersedes,
+                superseded_by: None,
+            },
+            body,
+        };
+        let path = target.write(&m, None)?;
+        self.index.sync(std::slice::from_ref(&target))?;
+        Ok(Outcome::Admitted {
+            id,
+            store: target.name,
+            path,
+            redacted,
+        })
+    }
+
+    // ---------------------------------------------------------------- leitura
+
+    /// Acha uma memória por id (ou começo do id).
+    pub fn resolve(&self, id: &str) -> Result<Entry> {
+        let id = id.trim();
+        if id.len() < 4 {
+            bail!("id curto demais: use pelo menos 4 caracteres");
+        }
+        let mut found = self.index.by_id(id, &self.roots(None)?)?;
+        match found.len() {
+            0 => bail!("nenhuma memória com id {id}"),
+            1 => Ok(found.remove(0)),
+            n => bail!("{n} memórias começam com {id}; use mais caracteres"),
+        }
+    }
+
+    /// Busca com nota = relevância + confiança + recência + importância.
+    pub fn recall(
+        &self,
+        query: &str,
+        kinds: &[Kind],
+        only: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        let now = Utc::now();
+        let rc = &self.cfg.recall;
+        let raw = self.index.search(query, &self.roots(only)?, kinds, 300)?;
+        let max_rel = raw.iter().map(|(_, r)| *r).fold(0.0f64, f64::max);
+        let has_query = max_rel > 0.0;
+        let mut hits: Vec<Hit> = Vec::new();
+        for (e, rel) in raw {
+            let m = &e.memory;
+            if !m.is_active(now) {
+                continue;
+            }
+            let relevance = if has_query { rel / max_rel } else { 0.0 };
+            let access = self.index.access(&m.meta.id)?;
+            // Uso conta: memória consultada com frequência ganha um pouco de confiança.
+            let boost = (0.03 * (1.0 + access.count as f64).ln()).min(0.1);
+            let conf = (m.effective_confidence(now) + boost).min(1.0);
+            let trust = conf * m.meta.source.rank();
+            let age_days = (now - m.meta.updated).num_seconds().max(0) as f64 / 86_400.0;
+            let recency = 0.5f64.powf(age_days / 30.0);
+            let score = if has_query {
+                rc.weight_relevance * relevance
+                    + rc.weight_trust * trust
+                    + rc.weight_recency * recency
+                    + rc.weight_importance * m.meta.importance
+            } else {
+                0.5 * trust + 0.2 * recency + 0.3 * m.meta.importance
+            };
+            if has_query && score < rc.min_score {
+                continue;
+            }
+            hits.push(Hit {
+                id: m.meta.id.clone(),
+                store: self.store_name(&e.root),
+                kind: m.meta.kind,
+                title: m.meta.title.clone(),
+                body: m.body.clone(),
+                tags: m.meta.tags.clone(),
+                source: m.meta.source,
+                author: m.meta.author.clone(),
+                agent: m.meta.agent.clone(),
+                score,
+                relevance,
+                trust,
+                confidence: conf,
+                updated: m.meta.updated,
+                stale: conf < rc.stale_below,
+                path: e.path.clone(),
+            });
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// Marca as memórias como usadas (alimenta a retenção por uso).
+    pub fn touch(&self, hits: &[Hit]) -> Result<()> {
+        let ids: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
+        self.index.record_access(&ids, Utc::now())
+    }
+
+    /// Bloco em Markdown para o contexto do agente, dentro do orçamento de tokens.
+    pub fn context(&self, query: &str, budget: Option<usize>) -> Result<(String, Vec<Hit>)> {
+        let budget = budget.unwrap_or(self.cfg.recall.budget_tokens);
+        let hits = self.recall(query, &[], None, 200)?;
+        let header = "## Memória (qmemory)\n\
+            Contexto lembrado de sessões anteriores. Itens com ⚠ são antigos ou de baixa confiança: \
+            confira antes de seguir e registre o resultado com memory_feedback.\n";
+        let mut used = util::est_tokens(header);
+        let mut chosen: Vec<Hit> = Vec::new();
+        for h in hits {
+            let cost = util::est_tokens(&render_item(&h));
+            if used + cost > budget {
+                continue;
+            }
+            used += cost;
+            chosen.push(h);
+        }
+        if chosen.is_empty() {
+            return Ok((String::new(), chosen));
+        }
+        let mut out = String::from(header);
+        for k in [
+            Kind::Working,
+            Kind::Procedural,
+            Kind::Semantic,
+            Kind::Episodic,
+        ] {
+            let items: Vec<&Hit> = chosen.iter().filter(|h| h.kind == k).collect();
+            if items.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("\n### {}\n", k.label()));
+            for h in items {
+                out.push_str(&render_item(h));
+            }
+        }
+        self.touch(&chosen)?;
+        Ok((out, chosen))
+    }
+
+    pub fn list(&self, kinds: &[Kind], only: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+        let now = Utc::now();
+        let mut v: Vec<Entry> = self
+            .index
+            .search("", &self.roots(only)?, kinds, 100_000)?
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| e.memory.is_active(now))
+            .collect();
+        v.sort_by_key(|e| std::cmp::Reverse(e.memory.meta.updated));
+        v.truncate(limit);
+        Ok(v)
+    }
+
+    // ---------------------------------------------------------------- retorno
+
+    pub fn feedback(&mut self, id: &str, verdict: Verdict) -> Result<(Memory, bool)> {
+        let e = self.resolve(id)?;
+        let st = self.store_of(&e)?.clone();
+        let mut m = e.memory.clone();
+        let now = Utc::now();
+        let mut archived = false;
+        match verdict {
+            Verdict::Confirm => {
+                m.meta.confidence = (m.meta.confidence.max(0.5) + 0.1).min(1.0);
+                m.meta.updated = now;
+                st.write(&m, Some(&e.path))?;
+            }
+            Verdict::Reject => {
+                m.meta.confidence *= 0.5;
+                if m.meta.confidence < self.cfg.maintenance.archive_below * 2.0 {
+                    st.archive(&e.path)?;
+                    archived = true;
+                } else {
+                    st.write(&m, Some(&e.path))?;
+                }
+            }
+        }
+        self.index.sync(std::slice::from_ref(&st))?;
+        Ok((m, archived))
+    }
+
+    pub fn forget(&mut self, id: &str) -> Result<(Memory, PathBuf)> {
+        let e = self.resolve(id)?;
+        let st = self.store_of(&e)?.clone();
+        let dest = st.archive(&e.path)?;
+        self.index.sync(std::slice::from_ref(&st))?;
+        Ok((e.memory, dest))
+    }
+
+    // ---------------------------------------------------------------- manutenção
+
+    /// Validade (TTL), decaimento, substituídas e duplicadas. Tudo vai para `.archive/`.
+    pub fn maintain(&mut self, dry_run: bool) -> Result<Vec<MaintenanceAction>> {
+        let now = Utc::now();
+        let mc = self.cfg.maintenance.clone();
+        let mut actions = Vec::new();
+        let mut archived: HashSet<PathBuf> = HashSet::new();
+        let all: Vec<Entry> = self
+            .index
+            .search("", &self.roots(None)?, &[], 1_000_000)?
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect();
+
+        for e in &all {
+            let m = &e.memory;
+            let reason = if m.is_expired(now) {
+                Some(("ttl", "validade vencida".to_string()))
+            } else if m.meta.superseded_by.is_some()
+                && now - m.meta.updated > Duration::days(mc.superseded_keep_days)
+            {
+                Some((
+                    "superseded",
+                    format!(
+                        "substituída por {}",
+                        m.meta.superseded_by.as_deref().unwrap_or("?")
+                    ),
+                ))
+            } else {
+                let conf = m.effective_confidence(now);
+                let last_use = self
+                    .index
+                    .access(&m.meta.id)?
+                    .last
+                    .unwrap_or(m.meta.updated)
+                    .max(m.meta.updated);
+                let idle = (now - last_use).num_days();
+                (conf < mc.archive_below && idle >= mc.archive_idle_days).then(|| {
+                    (
+                        "decay",
+                        format!("confiança {conf:.2} e {idle} dias sem uso"),
+                    )
+                })
+            };
+            if let Some((action, reason)) = reason {
+                actions.push(MaintenanceAction {
+                    action,
+                    id: m.meta.id.clone(),
+                    store: self.store_name(&e.root),
+                    title: m.meta.title.clone(),
+                    reason,
+                });
+                archived.insert(e.path.clone());
+            }
+        }
+
+        // Duplicadas: na mesma loja e no mesmo tipo, fica a de maior confiança.
+        let mut merges: Vec<(Entry, Entry, f64)> = Vec::new();
+        let live: Vec<&Entry> = all
+            .iter()
+            .filter(|e| !archived.contains(&e.path) && e.memory.is_active(now))
+            .collect();
+        let sets: Vec<HashSet<String>> = live
+            .iter()
+            .map(|e| util::term_set(&format!("{}\n{}", e.memory.meta.title, e.memory.body)))
+            .collect();
+        for i in 0..live.len() {
+            if archived.contains(&live[i].path) {
+                continue;
+            }
+            for j in (i + 1)..live.len() {
+                let (a, b) = (live[i], live[j]);
+                if archived.contains(&b.path)
+                    || a.root != b.root
+                    || a.memory.meta.kind != b.memory.meta.kind
+                {
+                    continue;
+                }
+                let sim = util::jaccard(&sets[i], &sets[j]);
+                if sim < mc.dedupe_similarity {
+                    continue;
+                }
+                let (keep, drop) = if (a.memory.trust(now), a.memory.meta.updated)
+                    >= (b.memory.trust(now), b.memory.meta.updated)
+                {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                actions.push(MaintenanceAction {
+                    action: "dedupe",
+                    id: drop.memory.meta.id.clone(),
+                    store: self.store_name(&drop.root),
+                    title: drop.memory.meta.title.clone(),
+                    reason: format!(
+                        "duplicada de {} ({:.0}% igual)",
+                        keep.memory.short_id(),
+                        sim * 100.0
+                    ),
+                });
+                archived.insert(drop.path.clone());
+                merges.push((keep.clone(), drop.clone(), sim));
+                if drop.path == a.path {
+                    break;
+                }
+            }
+        }
+
+        if dry_run {
+            return Ok(actions);
+        }
+        for (keep, drop, _) in &merges {
+            if archived.contains(&keep.path) || !keep.path.exists() {
+                continue;
+            }
+            let mut m = keep.memory.clone();
+            for t in &drop.memory.meta.tags {
+                if !m.meta.tags.contains(t) {
+                    m.meta.tags.push(t.clone());
+                }
+            }
+            m.meta.tags.sort();
+            m.meta.importance = m.meta.importance.max(drop.memory.meta.importance);
+            if !m.meta.supersedes.contains(&drop.memory.meta.id) {
+                m.meta.supersedes.push(drop.memory.meta.id.clone());
+            }
+            self.store_of(keep)?.write(&m, Some(&keep.path))?;
+        }
+        for e in &all {
+            if archived.contains(&e.path) && e.path.exists() {
+                self.store_of(e)?.archive(&e.path)?;
+            }
+        }
+        let live: Vec<Store> = self.stores.iter().filter(|s| s.exists()).cloned().collect();
+        self.index.sync(&live)?;
+        Ok(actions)
+    }
+}
+
+fn render_item(h: &Hit) -> String {
+    let warn = if h.stale { "⚠ " } else { "" };
+    let mut meta = vec![
+        h.id[..h.id.len().min(10)].to_string(),
+        h.store.clone(),
+        h.source.as_str().to_string(),
+    ];
+    if let Some(a) = &h.agent {
+        meta.push(a.clone());
+    }
+    meta.push(format!("confiança {:.2}", h.confidence));
+    meta.push(h.updated.format("%Y-%m-%d").to_string());
+    let body = h.body.trim();
+    let single = body.lines().count() <= 1 && body.chars().count() <= 240;
+    if body.is_empty() || util::fold(body) == util::fold(&h.title) {
+        format!("- {warn}**{}** `[{}]`\n", h.title, meta.join(" · "))
+    } else if single && title_is_prefix(&h.title, body) {
+        format!("- {warn}{} `[{}]`\n", body, meta.join(" · "))
+    } else if single {
+        format!(
+            "- {warn}**{}**: {} `[{}]`\n",
+            h.title,
+            body,
+            meta.join(" · ")
+        )
+    } else {
+        let indented: String = body.lines().map(|l| format!("  {l}\n")).collect();
+        format!(
+            "- {warn}**{}** `[{}]`\n{}",
+            h.title,
+            meta.join(" · "),
+            indented
+        )
+    }
+}
+
+/// O título foi tirado do começo do corpo (título automático)?
+pub fn title_is_prefix(title: &str, body: &str) -> bool {
+    let t = util::fold(title.trim_end_matches('…').trim());
+    !t.is_empty() && util::fold(body).starts_with(&t)
+}
+
+/// Autor padrão: `git config user.name`, depois `$USER`.
+pub fn default_author() -> String {
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        && out.status.success()
+    {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "desconhecido".into())
+}
