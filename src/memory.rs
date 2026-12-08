@@ -134,6 +134,10 @@ pub struct Meta {
     pub supersedes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
+    /// De onde a memória foi importada (`qmemory import`), ex.: `claude-md:CLAUDE.md#build`.
+    /// Reimportar a mesma origem atualiza a memória em vez de duplicar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_from: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +221,7 @@ mod tests {
                 expires: None,
                 supersedes: vec![],
                 superseded_by: None,
+                imported_from: vec![],
             },
             body: "O projeto usa pnpm.\n\n- nunca npm".into(),
         }
@@ -238,6 +243,24 @@ mod tests {
         m.meta.updated = now - Duration::days(180);
         let c = m.effective_confidence(now);
         assert!((c - 0.45).abs() < 0.01, "{c}");
+    }
+
+    #[test]
+    fn reads_files_without_new_fields() {
+        let old = "---\nid: 01JOLD\ntype: semantic\ntitle: Antiga\nsource: user\n\
+                   importance: 0.5\nconfidence: 0.9\ncreated: 2026-12-01T00:00:00Z\n\
+                   updated: 2026-12-01T00:00:00Z\n---\n\nTexto antigo.\n";
+        let m = Memory::parse(old).unwrap();
+        assert!(m.meta.imported_from.is_empty());
+        assert!(!m.render().contains("imported_from"));
+    }
+
+    #[test]
+    fn keeps_import_origin() {
+        let mut m = sample();
+        m.meta.imported_from = vec!["claude-md:CLAUDE.md#build".into()];
+        let back = Memory::parse(&m.render()).unwrap();
+        assert_eq!(back.meta.imported_from, m.meta.imported_from);
     }
 
     #[test]

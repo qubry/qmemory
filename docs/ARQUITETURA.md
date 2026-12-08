@@ -33,6 +33,7 @@
 | `src/index.rs` | SQLite: tabela `files`, FTS5 `fts` (unicode61, sem acentos), uso em `access` |
 | `src/policy.rs` | Porteiro: ocultação de segredos e portão de importância/confiança/tamanho |
 | `src/engine.rs` | Escrita com junção, busca com nota, contexto com orçamento, feedback, manutenção |
+| `src/import.rs` | Leitura das fontes de `qmemory import` (CLAUDE.md/AGENTS.md, Claude Code, Obsidian) |
 | `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
 | `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
 | `src/config.rs` | `~/.qmemory/config.toml` |
@@ -48,6 +49,9 @@
 5. **Substituição**: `supersedes` marca a antiga com `superseded_by`; ela sai da busca e é
    arquivada pela manutenção depois de 30 dias.
 6. **Validade**: `--ttl`, ou 24 h para `working`.
+7. **Importação**: cada item tem uma origem estável (`imported_from`, ex.: `claude-md:CLAUDE.md#build`).
+   Se a origem já existe na loja, a memória é atualizada no lugar quando a fonte mudou, e nada
+   acontece quando não mudou; se outra importação foi juntada a ela, só a primeira origem atualiza.
 
 ## Busca e orçamento
 

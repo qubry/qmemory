@@ -34,6 +34,8 @@ pub struct Write {
     pub store: Option<String>,
     pub ttl: Option<Duration>,
     pub supersedes: Option<String>,
+    /// Origem de uma importação (vai para `imported_from`).
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,6 +89,18 @@ pub enum Verdict {
     Confirm,
     /// Errada ou desatualizada: derruba a confiança (e arquiva se ficar baixa).
     Reject,
+}
+
+/// Resultado de um item importado.
+#[derive(Clone, Debug, Serialize)]
+pub struct ImportResult {
+    /// `nova`, `juntada`, `atualizada`, `igual` ou `barrada`.
+    pub action: &'static str,
+    pub id: Option<String>,
+    pub title: String,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -224,6 +238,11 @@ impl Engine {
                 && sim >= self.cfg.policy.merge_similarity
             {
                 let mut m = e.memory.clone();
+                if let Some(o) = &w.origin
+                    && !m.meta.imported_from.contains(o)
+                {
+                    m.meta.imported_from.push(o.clone());
+                }
                 m.meta.confidence = (m.meta.confidence.max(confidence) + 0.05).min(1.0);
                 m.meta.importance = m.meta.importance.max(importance);
                 m.meta.updated = now;
@@ -280,6 +299,7 @@ impl Engine {
                 expires,
                 supersedes,
                 superseded_by: None,
+                imported_from: w.origin.into_iter().collect(),
             },
             body,
         };
@@ -291,6 +311,140 @@ impl Engine {
             path,
             redacted,
         })
+    }
+
+    // ---------------------------------------------------------------- importação
+
+    /// Importa itens de outra fonte. Cada item tem uma origem estável: reimportar a mesma
+    /// origem atualiza a memória (ou não faz nada, se não mudou) em vez de duplicar.
+    pub fn import(
+        &mut self,
+        items: Vec<crate::import::Item>,
+        store_name: Option<&str>,
+        dry_run: bool,
+    ) -> Result<Vec<ImportResult>> {
+        let now = Utc::now();
+        let target = match store_name {
+            Some(name) => store::select(&self.stores, name)?.clone(),
+            None => store::default_write(&self.stores).clone(),
+        };
+        if !target.exists() {
+            if target.scope == Scope::User && !dry_run {
+                target.init()?;
+            } else if target.scope != Scope::User {
+                bail!(
+                    "a loja {} não existe em {} (rode qmemory init)",
+                    target.name,
+                    target.root.display()
+                );
+            }
+        }
+        let mut by_origin: std::collections::HashMap<String, Entry> = Default::default();
+        if target.exists() {
+            for (e, _) in self.index.search("", &[target.key()], &[], 1_000_000)? {
+                if e.memory.meta.superseded_by.is_some() {
+                    continue;
+                }
+                for o in &e.memory.meta.imported_from {
+                    by_origin.insert(o.clone(), e.clone());
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for item in items {
+            let (mut body, mut title) = (item.body.trim().to_string(), item.title.clone());
+            if self.cfg.policy.redact_secrets {
+                body = policy::redact(&body).0;
+                title = policy::redact(&title).0;
+            }
+            let result = |action, id: Option<String>, reason: Option<String>| ImportResult {
+                action,
+                id,
+                title: title.clone(),
+                origin: item.origin.clone(),
+                reason,
+            };
+            if let Err(reason) = policy::gate(
+                &self.cfg.policy,
+                &body,
+                item.importance,
+                Source::Import.default_confidence(),
+            ) {
+                out.push(result("barrada", None, Some(reason)));
+                continue;
+            }
+
+            // Já importada antes: atualiza no lugar se a fonte mudou.
+            if let Some(e) = by_origin.get(&item.origin).cloned() {
+                let m0 = &e.memory;
+                let primary = m0.meta.imported_from.first() == Some(&item.origin);
+                if !primary {
+                    out.push(result(
+                        "igual",
+                        Some(m0.meta.id.clone()),
+                        Some(format!("juntada com {}", m0.meta.imported_from[0])),
+                    ));
+                    continue;
+                }
+                if m0.body.trim() == body && m0.meta.title == title && m0.meta.kind == item.kind {
+                    out.push(result("igual", Some(m0.meta.id.clone()), None));
+                    continue;
+                }
+                if !dry_run {
+                    let mut m = m0.clone();
+                    m.body = body.clone();
+                    m.meta.title = title.clone();
+                    m.meta.kind = item.kind;
+                    m.meta.updated = now;
+                    for t in &item.tags {
+                        if !m.meta.tags.contains(t) {
+                            m.meta.tags.push(t.clone());
+                        }
+                    }
+                    m.meta.tags.sort();
+                    target.write(&m, Some(&e.path))?;
+                    self.index.sync(std::slice::from_ref(&target))?;
+                }
+                out.push(result("atualizada", Some(m0.meta.id.clone()), None));
+                continue;
+            }
+
+            if dry_run {
+                out.push(result("nova", None, None));
+                continue;
+            }
+            let outcome = self.remember(Write {
+                text: item.body.clone(),
+                title: Some(item.title.clone()),
+                kind: item.kind,
+                tags: item.tags.clone(),
+                importance: Some(item.importance),
+                confidence: None,
+                source: Source::Import,
+                agent: None,
+                store: Some(target.name.clone()),
+                ttl: None,
+                supersedes: None,
+                origin: Some(item.origin.clone()),
+            })?;
+            let r = match outcome {
+                Outcome::Admitted { id, .. } => result("nova", Some(id), None),
+                Outcome::Merged { id, similarity, .. } => result(
+                    "juntada",
+                    Some(id),
+                    Some(format!("{:.0}% igual a uma existente", similarity * 100.0)),
+                ),
+                Outcome::Rejected { reason } => result("barrada", None, Some(reason)),
+            };
+            if let Some(id) = &r.id
+                && let Ok(e) = self.resolve(id)
+            {
+                by_origin.insert(item.origin.clone(), e);
+            }
+            out.push(r);
+        }
+        Ok(out)
     }
 
     // ---------------------------------------------------------------- leitura

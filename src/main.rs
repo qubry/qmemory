@@ -2,6 +2,7 @@
 
 mod config;
 mod engine;
+mod import;
 mod index;
 mod integrate;
 mod mcp;
@@ -137,6 +138,11 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
+    /// Importa CLAUDE.md/AGENTS.md, memórias do Claude Code ou um cofre do Obsidian.
+    Import {
+        #[command(subcommand)]
+        from: ImportFrom,
+    },
     /// Servidor MCP por stdio, para Claude Code, Codex, QStudio, QAgents e outros.
     Mcp,
     /// Liga o qmemory a um agente.
@@ -154,6 +160,53 @@ enum Cmd {
     },
     /// Refaz o índice a partir dos arquivos.
     Reindex,
+}
+
+#[derive(clap::Args)]
+struct ImportOpts {
+    /// Loja de destino (padrão: a do projeto, se houver; no Obsidian, a pessoal).
+    #[arg(short, long)]
+    scope: Option<String>,
+    /// Só mostra o que seria importado.
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand)]
+enum ImportFrom {
+    /// Cada seção de CLAUDE.md e AGENTS.md vira uma memória.
+    /// Sem arquivos: CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md e AGENTS.md na raiz do projeto.
+    #[command(name = "claude-md", visible_alias = "agents-md")]
+    ClaudeMd {
+        files: Vec<PathBuf>,
+        /// Força um tipo (padrão: procedural para listas numeradas e código, senão semantic).
+        #[arg(short = 't', long = "type", value_enum)]
+        kind: Option<Kind>,
+        #[command(flatten)]
+        opts: ImportOpts,
+    },
+    /// Memórias do Claude Code (a pasta memory/ do projeto; padrão: a da pasta atual).
+    #[command(name = "claude-memory")]
+    ClaudeMemory {
+        dir: Option<PathBuf>,
+        #[command(flatten)]
+        opts: ImportOpts,
+    },
+    /// Cofre do Obsidian, seletivo: Skills → procedural, MOCs e Projetos → semantic,
+    /// DailyLog → episodic. O resto fica de fora (ou entra como semantic com --all).
+    Obsidian {
+        vault: PathBuf,
+        /// Regra extra por pasta, ex.: --pasta DailyNotes=episodic (pode repetir).
+        #[arg(long = "pasta", value_name = "PASTA=TIPO")]
+        folders: Vec<String>,
+        /// Importa também as notas fora das pastas conhecidas, como semantic.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        opts: ImportOpts,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -234,6 +287,7 @@ fn run(cli: Cli) -> Result<()> {
                 store: scope,
                 ttl,
                 supersedes,
+                origin: None,
             })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -469,6 +523,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Import { from } => cmd_import(&cwd, from),
         Cmd::Reindex => {
             let mut eng = Engine::open(&cwd)?;
             let n = eng.reindex()?;
@@ -476,6 +531,89 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn cmd_import(cwd: &std::path::Path, from: ImportFrom) -> Result<()> {
+    let mut eng = Engine::open(cwd)?;
+    let max = eng.cfg.policy.max_chars;
+    let abs = |p: PathBuf| if p.is_absolute() { p } else { cwd.join(p) };
+    let (items, opts, default_scope) = match from {
+        ImportFrom::ClaudeMd { files, kind, opts } => {
+            let root = store::project_root(cwd);
+            let files: Vec<PathBuf> = if files.is_empty() {
+                import::INSTRUCTION_FILES
+                    .iter()
+                    .map(|f| root.join(f))
+                    .filter(|p| p.is_file())
+                    .collect()
+            } else {
+                files.into_iter().map(abs).collect()
+            };
+            if files.is_empty() {
+                bail!(
+                    "nenhum CLAUDE.md ou AGENTS.md em {} (informe os arquivos)",
+                    root.display()
+                );
+            }
+            let mut items = Vec::new();
+            for f in &files {
+                items.extend(import::instruction_file(f, &root, kind, max)?);
+            }
+            (items, opts, None)
+        }
+        ImportFrom::ClaudeMemory { dir, opts } => {
+            let dir = match dir {
+                Some(d) => abs(config::expand(&d)),
+                None => import::find_claude_memory_dir(cwd)?,
+            };
+            (import::claude_memory(&dir, max)?, opts, None)
+        }
+        ImportFrom::Obsidian {
+            vault,
+            folders,
+            all,
+            opts,
+        } => {
+            let rules = folders
+                .iter()
+                .map(|f| import::parse_folder_rule(f))
+                .collect::<Result<Vec<_>>>()?;
+            let items = import::obsidian(&abs(config::expand(&vault)), &rules, all, max)?;
+            (items, opts, Some("user"))
+        }
+    };
+    let scope = opts.scope.as_deref().or(default_scope);
+    let results = eng.import(items, scope, opts.dry_run)?;
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&results)?);
+        return Ok(());
+    }
+    if results.is_empty() {
+        println!("Nada para importar.");
+        return Ok(());
+    }
+    for r in &results {
+        let id = r.id.as_deref().map(|i| &i[..10]).unwrap_or("          ");
+        let reason = r
+            .reason
+            .as_deref()
+            .map(|x| format!("  ({x})"))
+            .unwrap_or_default();
+        println!("{:<10} {id}  {}  [{}]{reason}", r.action, r.title, r.origin);
+    }
+    let count = |a: &str| results.iter().filter(|r| r.action == a).count();
+    println!(
+        "\n{} nova(s), {} juntada(s), {} atualizada(s), {} igual(is), {} barrada(s)",
+        count("nova"),
+        count("juntada"),
+        count("atualizada"),
+        count("igual"),
+        count("barrada")
+    );
+    if opts.dry_run {
+        println!("Simulação: nada foi gravado.");
+    }
+    Ok(())
 }
 
 fn cmd_init(

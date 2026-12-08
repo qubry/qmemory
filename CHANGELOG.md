@@ -1,5 +1,11 @@
 # Novidades
 
+## Ainda sem versão
+
+- `qmemory import claude-md|claude-memory|obsidian`: traz CLAUDE.md e AGENTS.md (uma memória por
+  seção), as memórias do Claude Code e um cofre do Obsidian (seletivo por pasta). Reimportar
+  atualiza em vez de duplicar, pelo campo novo `imported_from` no frontmatter.
+
 ## 0.1.0 — 2026-12-07
 
 Primeira versão.

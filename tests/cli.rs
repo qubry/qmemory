@@ -355,3 +355,254 @@ fn mcp_server_speaks_json_rpc() {
     assert!(hits[0]["confidence"].as_f64().unwrap() <= 0.9);
     assert_eq!(lines[4]["error"]["code"], -32601);
 }
+
+fn import_json(e: &Env, args: &[&str]) -> Vec<serde_json::Value> {
+    let mut a = vec!["import"];
+    a.extend_from_slice(args);
+    a.push("--json");
+    serde_json::from_str(&e.ok(&a)).unwrap()
+}
+
+fn actions(v: &[serde_json::Value]) -> Vec<String> {
+    v.iter()
+        .map(|r| r["action"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn import_claude_md_is_idempotent_and_updates() {
+    let e = Env::new();
+    let md = e.proj.join("CLAUDE.md");
+    std::fs::write(
+        &md,
+        "# Build\nO projeto usa pnpm, nunca npm.\n\n# Deploy\n1. make deploy\n2. conferir /health\n\n\
+         # Segredo\nA chave é sk-ant-api03-abcdefghijklmnopqrstuvwxyz\n",
+    )
+    .unwrap();
+    std::fs::write(
+        e.proj.join("AGENTS.md"),
+        "# Regras\n- Responder em português do Brasil.\n",
+    )
+    .unwrap();
+
+    let dry = import_json(&e, &["claude-md", "--dry-run"]);
+    assert_eq!(actions(&dry), vec!["nova"; 4]);
+    assert!(e.md_files(&e.proj.join(".qmemory")).is_empty());
+
+    let first = import_json(&e, &["claude-md"]);
+    assert_eq!(actions(&first), vec!["nova"; 4]);
+    assert_eq!(first[0]["origin"], "claude-md:CLAUDE.md#build");
+    assert_eq!(first[3]["origin"], "agents-md:AGENTS.md#regras");
+
+    let list: serde_json::Value = serde_json::from_str(&e.ok(&["list", "--json"])).unwrap();
+    let all = list.as_array().unwrap();
+    assert_eq!(all.len(), 4);
+    let deploy = all.iter().find(|m| m["meta"]["title"] == "Deploy").unwrap();
+    assert_eq!(deploy["meta"]["type"], "procedural");
+    assert_eq!(deploy["meta"]["source"], "import");
+    let secret = all
+        .iter()
+        .find(|m| m["meta"]["title"] == "Segredo")
+        .unwrap();
+    assert!(!secret["body"].as_str().unwrap().contains("sk-ant"));
+
+    // De novo, sem mudanças: nada se repete.
+    let again = import_json(&e, &["claude-md"]);
+    assert_eq!(actions(&again), vec!["igual"; 4]);
+
+    // Uma seção mudou: atualiza a mesma memória.
+    std::fs::write(
+        &md,
+        "# Build\nO projeto usa pnpm 9, nunca npm nem yarn, e o lockfile vai para o git.\n\n\
+         # Deploy\n1. make deploy\n2. conferir /health\n",
+    )
+    .unwrap();
+    let upd = import_json(&e, &["claude-md", "CLAUDE.md"]);
+    assert_eq!(actions(&upd), vec!["atualizada", "igual"]);
+    assert_eq!(upd[0]["id"], first[0]["id"]);
+    assert_eq!(e.md_files(&e.proj.join(".qmemory")).len(), 4);
+    let shown = e.ok(&["show", first[0]["id"].as_str().unwrap()]);
+    assert!(shown.contains("pnpm 9"), "{shown}");
+    assert!(shown.contains("imported_from"), "{shown}");
+}
+
+#[test]
+fn import_claude_code_memory() {
+    let e = Env::new();
+    let cfg = e.home.parent().unwrap().join("claude-cfg");
+    let key: String = e
+        .proj
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = cfg.join("projects").join(key).join("memory");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        "- [Respostas curtas](respostas-curtas.md) — sem enrolação\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("respostas-curtas.md"),
+        "---\nname: respostas-curtas\ndescription: \"Responder de forma curta e direta\"\n\
+         metadata:\n  type: feedback\n---\n\nA pessoa prefere respostas curtas.\n\n\
+         **Why:** lê no celular.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("banco.md"),
+        "---\nname: banco\ndescription: O banco de produção é Postgres 16\ntype: project\n---\n\nMigrado em 2026.\n",
+    )
+    .unwrap();
+
+    let out = e
+        .cmd(&["import", "claude-memory", "--json"])
+        .env("CLAUDE_CONFIG_DIR", &cfg)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(actions(&r), vec!["nova", "nova"]);
+    let feedback = r.iter().find(|x| x["title"] == "Respostas curtas").unwrap();
+    assert!(
+        feedback["origin"]
+            .as_str()
+            .unwrap()
+            .ends_with("/respostas-curtas.md")
+    );
+    assert!(!feedback["origin"].as_str().unwrap().contains("Users"));
+
+    let list: serde_json::Value = serde_json::from_str(&e.ok(&["list", "--json"])).unwrap();
+    let m = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["meta"]["title"] == "Respostas curtas")
+        .unwrap();
+    assert_eq!(m["meta"]["type"], "procedural");
+    assert!(
+        m["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Responder de forma curta")
+    );
+    let banco = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["meta"]["title"] == "O banco de produção é Postgres 16")
+        .unwrap();
+    assert_eq!(banco["meta"]["type"], "semantic");
+
+    // Sem memórias para a pasta: erro claro.
+    let out = e
+        .cmd(&["import", "claude-memory"])
+        .env("CLAUDE_CONFIG_DIR", e.home.parent().unwrap().join("vazio"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn import_obsidian_is_selective() {
+    let e = Env::new();
+    let vault = e.home.parent().unwrap().join("Cofre");
+    for d in [
+        ".obsidian",
+        "03 Skills",
+        "01 MOCs",
+        "DailyLog",
+        "DailyNotes",
+        "Notion",
+    ] {
+        std::fs::create_dir_all(vault.join(d)).unwrap();
+    }
+    std::fs::write(vault.join(".obsidian/app.json"), "{}").unwrap();
+    std::fs::write(
+        vault.join("03 Skills/Skill - deploy.md"),
+        "---\ntags:\n  - skill\n---\n\n# Skill - deploy\n\nRodar [[Checklist de deploy|o checklist]] e #infra.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.join("01 MOCs/MOC - IA.md"),
+        "Mapa das notas de IA: modelos locais e agentes.",
+    )
+    .unwrap();
+    let long = format!(
+        "## Manhã\n{}\n\n## Tarde\n{}",
+        "fiz coisas ".repeat(500),
+        "outras coisas ".repeat(400)
+    );
+    std::fs::write(vault.join("DailyLog/2026-12-01.md"), long).unwrap();
+    std::fs::write(
+        vault.join("DailyNotes/2026-12-02.md"),
+        "Reunião com o time de dados.",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.join("Notion/Página.md"),
+        "Exportado do Notion, fica de fora.",
+    )
+    .unwrap();
+
+    let r: Vec<serde_json::Value> =
+        serde_json::from_str(&e.ok(&["import", "obsidian", vault.to_str().unwrap(), "--json"]))
+            .unwrap();
+    let origins: Vec<&str> = r.iter().map(|x| x["origin"].as_str().unwrap()).collect();
+    assert!(
+        origins.iter().all(|o| o.starts_with("obsidian:Cofre/")),
+        "{origins:?}"
+    );
+    assert!(
+        !origins
+            .iter()
+            .any(|o| o.contains("Notion") || o.contains("DailyNotes"))
+    );
+    let daily: Vec<_> = r
+        .iter()
+        .filter(|x| x["origin"].as_str().unwrap().contains("DailyLog"))
+        .collect();
+    assert!(daily.len() >= 2, "nota longa deveria virar partes: {r:?}");
+    assert!(daily.iter().all(|x| x["action"] == "nova"));
+    assert!(daily[0]["title"].as_str().unwrap().contains("(parte 1/"));
+
+    // Foi para a loja pessoal, não para a do projeto.
+    assert!(e.md_files(&e.proj.join(".qmemory")).is_empty());
+    let skill = e
+        .md_files(&e.home.join("memories"))
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("procedural"))
+        .unwrap();
+    let text = std::fs::read_to_string(skill).unwrap();
+    assert!(text.contains("title: Skill - deploy"), "{text}");
+    assert!(text.contains("o checklist"), "{text}");
+    assert!(!text.contains("[["), "{text}");
+    assert!(text.contains("- infra"), "{text}");
+
+    // Regra extra por pasta.
+    let r: Vec<serde_json::Value> = serde_json::from_str(&e.ok(&[
+        "import",
+        "obsidian",
+        vault.to_str().unwrap(),
+        "--pasta",
+        "DailyNotes=episodic",
+        "--json",
+    ]))
+    .unwrap();
+    let notes = r
+        .iter()
+        .find(|x| x["origin"].as_str().unwrap().contains("DailyNotes"))
+        .unwrap();
+    assert_eq!(notes["action"], "nova");
+    assert!(
+        r.iter().filter(|x| x["action"] == "nova").count() == 1,
+        "{r:?}"
+    );
+}

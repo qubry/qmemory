@@ -13,10 +13,10 @@
 ## Feito depois da 0.1.0
 
 - [x] Homebrew tap `qubry/tap/qmemory` ([qubry/homebrew-tap](https://github.com/qubry/homebrew-tap)), compilando do código-fonte da tag
+- [x] `qmemory import claude-md|claude-memory|obsidian` (08/12/2026): CLAUDE.md/AGENTS.md por seção, memórias do Claude Code e Obsidian seletivo (Skills → procedural, MOCs e Projetos → semantic, DailyLog → episodic, `--pasta`/`--all` para o resto); reimportar atualiza pelo `imported_from`
 
 ## Próximos (nesta ordem)
 
-- [ ] `qmemory import` de CLAUDE.md, AGENTS.md, memórias do Claude Code e cofre do Obsidian (seletivo: Skills → procedural, MOCs e projetos → semantic, DailyLog → episodic)
 - [ ] Cofre do Obsidian como loja só de leitura: entra na busca sem ser copiado e sem decaimento
 - [ ] Hook de fim de sessão no Claude Code que sugere um resumo episódico (sem LLM: arquivos tocados, comandos)
 - [ ] Busca semântica opcional com embeddings locais (desligada por padrão)

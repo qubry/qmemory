@@ -4,6 +4,7 @@
   <b>Memória para IA, agentes e times.</b> <i>Build beyond code.</i><br>
   O que o seu agente aprendeu ontem, o time inteiro sabe hoje.<br>
   <a href="https://qubry.dev"><b>qubry.dev</b></a> ·
+  <a href="MANUAL.md"><b>Manual</b></a> ·
   <a href="docs/ARQUITETURA.md">Arquitetura</a> ·
   <a href="CHANGELOG.md">Novidades</a>
 </p>
@@ -75,6 +76,8 @@ Contexto lembrado de sessões anteriores. Itens com ⚠ são antigos ou de baixa
 - **O projeto usa pnpm, nunca npm** `[01M978C9BS · project · user · confiança 0.90 · 2026-12-07]`
 ```
 
+O passo a passo completo, com exemplos de cada comando, está no **[Manual](MANUAL.md)**.
+
 ## Ligando aos agentes
 
 ```sh
@@ -127,12 +130,32 @@ fica fora do git (`.gitignore`).
 | `feedback ID confirm\|reject` | Ciclo de conferência |
 | `forget ID` | Arquiva |
 | `maintain [--dry-run]` | TTL, decaimento, substituídas e duplicadas |
+| `import claude-md\|claude-memory\|obsidian` | Traz o que já existe (ver abaixo). `--dry-run`, `--scope`, `--json` |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
 | `install claude\|codex [--apply]` | Liga aos agentes |
 | `stats` · `reindex` | Números · refaz o índice |
 
 IDs aceitam só o começo (a partir de 4 caracteres).
+
+## Importar o que você já tem
+
+```sh
+qmemory import claude-md --dry-run          # CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md e AGENTS.md do projeto
+qmemory import claude-md ~/.claude/CLAUDE.md --scope user
+qmemory import claude-memory                # memórias do Claude Code desta pasta ($CLAUDE_CONFIG_DIR ou ~/.claude)
+qmemory import obsidian ~/Documents/MeuCofre # seletivo, vai para a loja pessoal
+```
+
+| Fonte | Vira |
+|---|---|
+| CLAUDE.md / AGENTS.md | Uma memória por seção (títulos `#` a `###`); lista numerada ou bloco de código → `procedural`, o resto → `semantic` (ou `-t`) |
+| Memória do Claude Code | Uma por arquivo: `feedback` → `procedural`; `user`, `project` e `reference` → `semantic`. O título vem do `MEMORY.md` |
+| Obsidian | Pastas `Skills` → `procedural`; `MOCs` e `Projetos` → `semantic`; `DailyLog` → `episodic`. O resto fica de fora, a não ser com `--all` ou `--pasta NOME=tipo` (ex.: `--pasta DailyNotes=episodic`). `[[links]]` viram texto; etiquetas do frontmatter e `#tags` são mantidas |
+
+Tudo passa pelo porteiro com a fonte `import` (confiança 0,5), e notas longas são divididas em
+partes. A origem fica em `imported_from`, sem caminho absoluto: importar de novo não duplica,
+atualiza só o que mudou na fonte e mostra o resto como `igual`.
 
 ## Uma memória por dentro
 
