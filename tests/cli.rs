@@ -606,3 +606,27 @@ fn import_obsidian_is_selective() {
         "{r:?}"
     );
 }
+
+#[test]
+fn install_claude_respects_config_dir() {
+    let e = Env::new();
+    let cfg = e.home.parent().unwrap().join("claude-conta2");
+    // PATH vazio: o teste nunca chama o `claude` de verdade.
+    let empty = e.home.parent().unwrap().join("sem-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = e
+        .cmd(&["install", "claude", "--apply"])
+        .env("CLAUDE_CONFIG_DIR", &cfg)
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("claude-conta2"), "{stdout}");
+    let settings = std::fs::read_to_string(cfg.join("settings.json")).unwrap();
+    assert!(settings.contains("context --hook"), "{settings}");
+}

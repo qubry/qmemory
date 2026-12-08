@@ -340,17 +340,9 @@ pub fn claude_project_key(path: &Path) -> String {
         .collect()
 }
 
-/// Pasta de configuração do Claude Code: `$CLAUDE_CONFIG_DIR` ou `~/.claude`.
-fn claude_config_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(|v| crate::config::expand(Path::new(&v)))
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
-}
-
 /// A pasta `memory/` do Claude Code para a pasta atual (ou a mais próxima acima dela).
 pub fn find_claude_memory_dir(cwd: &Path) -> Result<PathBuf> {
-    let base = claude_config_dir()
+    let base = crate::integrate::claude_config_dir()
         .context("pasta do Claude Code não encontrada")?
         .join("projects");
     for dir in cwd.ancestors() {

@@ -74,13 +74,22 @@ fn exe() -> Result<String> {
     Ok(std::env::current_exe()?.to_string_lossy().into_owned())
 }
 
+/// Pasta de configuração do Claude Code: `$CLAUDE_CONFIG_DIR` (quem usa mais de uma conta)
+/// ou `~/.claude`.
+pub fn claude_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(|v| crate::config::expand(Path::new(&v)))
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+}
+
 /// Claude Code: servidor MCP no escopo do usuário + hook SessionStart com o contexto.
 pub fn install_claude(apply: bool) -> Result<()> {
     let exe = exe()?;
     let hook_cmd = format!("{exe} context --hook");
-    let settings = dirs::home_dir()
+    let settings = claude_config_dir()
         .context("sem pasta do usuário")?
-        .join(".claude/settings.json");
+        .join("settings.json");
     println!("Claude Code:");
     println!("  1. MCP:  claude mcp add --scope user qmemory -- {exe} mcp");
     println!(

@@ -195,7 +195,9 @@ qmemory install claude --apply   # MCP no Claude Code + hook SessionStart com o 
 qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
 ```
 
-Com o hook, toda sessão do Claude Code começa com o bloco do `qmemory context`. Qualquer outro
+Com o hook, toda sessão do Claude Code começa com o bloco do `qmemory context`. O hook vai para o
+`settings.json` da pasta do Claude Code: `$CLAUDE_CONFIG_DIR` quando definido (quem usa mais de
+uma conta roda o `install` uma vez com cada valor), senão `~/.claude`. Qualquer outro
 cliente MCP usa o comando `qmemory mcp` (stdio).
 
 Ferramentas que o agente ganha:
