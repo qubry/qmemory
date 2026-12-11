@@ -25,7 +25,9 @@ próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents o
   que pesa mais que a saída de uma ferramenta. Pelo MCP, um agente nunca grava como pessoa.
 - **Cabe no orçamento.** `qmemory context --budget 1500` monta um bloco em Markdown com o que é
   mais relevante, confiável e recente, dentro do limite de tokens.
-- **Ciclo de conferência.** Memória antiga ou de baixa confiança vem marcada com ⚠; o agente confere
+- **Relações e contradições.** Memórias se ligam (`causes`, `fixes`, `contradicts`) e o
+  porteiro avisa quando uma escrita nova parece contradizer o que já se sabe.
+- **Ciclo de conferência. Memória antiga ou de baixa confiança vem marcada com ⚠; o agente confere
   e responde com `confirm` ou `reject`. Correções substituem a versão antiga (`supersedes`).
 - **Manutenção.** Validade (TTL), decaimento da confiança com o tempo, arquivamento do que ficou
   velho e sem uso, e junção de duplicadas. Nada é apagado: tudo vai para `.archive/`.
@@ -97,6 +99,7 @@ Ferramentas MCP:
 | `memory_context` | Bloco em Markdown dentro de um orçamento de tokens |
 | `memory_remember` | Gravar (passa pelo porteiro) |
 | `memory_feedback` | Confirmar ou rejeitar uma memória |
+| `memory_relate` | Ligar memórias: causes, fixes, contradicts, relates |
 | `memory_forget` | Arquivar |
 | `memory_list` | Listar as mais recentes |
 

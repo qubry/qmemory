@@ -4,7 +4,7 @@
 //! não consegue se passar por uma pessoa e ganhar o peso de confiança dela.
 
 use crate::engine::{Engine, Outcome, Verdict, Write};
-use crate::memory::{Kind, Source};
+use crate::memory::{Kind, Rel, Source};
 use crate::util;
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -21,6 +21,8 @@ semantic para fatos e preferências, procedural para como fazer, episodic para o
 - Itens com stale=true estão antigos ou com baixa confiança: confira antes de usar e \
 chame memory_feedback com confirm ou reject.\n\
 - Se uma memória ficou errada, grave a correta com supersedes=<id antigo>.\n\
+- Ligue memórias com memory_relate (causes, fixes, contradicts, relates): ex. a solução fixes o \
+incidente. Itens com contradicts se contradizem: confira qual vale antes de usar.\n\
 - Nunca grave senhas, chaves ou tokens.";
 
 pub fn serve() -> Result<()> {
@@ -156,6 +158,25 @@ impl Server {
                     })
                     .unwrap_or_default();
                 let ttl = s("ttl").map(|t| util::parse_duration(&t)).transpose()?;
+                let relations = a
+                    .get("relations")
+                    .and_then(Value::as_array)
+                    .map(|v| {
+                        v.iter()
+                            .map(|r| {
+                                let rel = r.get("type").and_then(Value::as_str).unwrap_or("");
+                                let rel = Rel::parse(rel)
+                                    .ok_or_else(|| anyhow!("relação inválida: {rel}"))?;
+                                let id = r
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .ok_or_else(|| anyhow!("relação sem id"))?;
+                                Ok((rel, id.to_string()))
+                            })
+                            .collect::<Result<Vec<_>>>()
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 let out = eng.remember(Write {
                     text,
                     title: s("title"),
@@ -170,26 +191,34 @@ impl Server {
                     ttl,
                     supersedes: s("supersedes"),
                     origin: None,
+                    relations,
                 })?;
                 Ok(match out {
                     Outcome::Admitted {
                         id,
                         store,
                         redacted,
+                        conflicts,
                         ..
                     } => {
-                        format!("Gravada {id} em {store}.{}", redaction_note(redacted))
+                        format!(
+                            "Gravada {id} em {store}.{}{}",
+                            redaction_note(redacted),
+                            conflict_note(&id, &conflicts)
+                        )
                     }
                     Outcome::Merged {
                         id,
                         store,
                         similarity,
                         redacted,
+                        conflicts,
                         ..
                     } => format!(
-                        "Parecida com {id} em {store} ({:.0}% igual): as duas viraram uma só.{}",
+                        "Parecida com {id} em {store} ({:.0}% igual): as duas viraram uma só.{}{}",
                         similarity * 100.0,
-                        redaction_note(redacted)
+                        redaction_note(redacted),
+                        conflict_note(&id, &conflicts)
                     ),
                     Outcome::Rejected { reason } => format!("Não gravada: {reason}."),
                 })
@@ -207,6 +236,21 @@ impl Server {
                 } else {
                     format!("{}: confiança agora {:.2}.", m.meta.id, m.meta.confidence)
                 })
+            }
+            "memory_relate" => {
+                let from = s("id").ok_or_else(|| anyhow!("falta id"))?;
+                let to = s("other_id").ok_or_else(|| anyhow!("falta other_id"))?;
+                let rel = s("type").unwrap_or_default();
+                let rel = Rel::parse(&rel).ok_or_else(|| anyhow!("type inválido: {rel}"))?;
+                let remove = a.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let m = eng.relate(&from, rel, &to, remove)?;
+                Ok(format!(
+                    "{} {}{} {}.",
+                    m.meta.id,
+                    if remove { "não " } else { "" },
+                    rel.label(),
+                    eng.resolve(&to)?.memory.meta.id
+                ))
             }
             "memory_forget" => {
                 let id = s("id").ok_or_else(|| anyhow!("falta id"))?;
@@ -237,6 +281,21 @@ impl Server {
             _ => Err(anyhow!("ferramenta desconhecida: {name}")),
         }
     }
+}
+
+fn conflict_note(id: &str, conflicts: &[crate::engine::Conflict]) -> String {
+    if conflicts.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = conflicts
+        .iter()
+        .map(|c| format!("{} \"{}\" ({})", c.id, c.title, c.reason))
+        .collect();
+    format!(
+        " Atenção: pode contradizer {}. Se a nova corrige a antiga, arquive {id} e grave de novo \
+         com supersedes; se as duas valem, chame memory_relate com type=contradicts.",
+        list.join("; ")
+    )
 }
 
 fn redaction_note(n: usize) -> String {
@@ -281,8 +340,22 @@ fn tools() -> Value {
                 "source":{"type":"string","enum":["agent","tool"],"description":"tool quando o conteúdo é saída de ferramenta."},
                 "scope":scope,
                 "ttl":{"type":"string","description":"Validade: 30m, 24h, 7d, 2w."},
-                "supersedes":{"type":"string","description":"Id da memória que esta corrige ou substitui."}
+                "supersedes":{"type":"string","description":"Id da memória que esta corrige ou substitui."},
+                "relations":{"type":"array","description":"Relações com memórias existentes.","items":{"type":"object","properties":{
+                    "type":{"type":"string","enum":["causes","fixes","contradicts","relates"]},
+                    "id":{"type":"string"}
+                },"required":["type","id"]}}
             },"required":["text"]}
+        },
+        {
+            "name": "memory_relate",
+            "description": "Liga duas memórias: id causes|fixes|contradicts|relates other_id (ex.: a solução fixes o incidente). remove=true desfaz.",
+            "inputSchema": {"type":"object","properties":{
+                "id":{"type":"string"},
+                "type":{"type":"string","enum":["causes","fixes","contradicts","relates"]},
+                "other_id":{"type":"string"},
+                "remove":{"type":"boolean"}
+            },"required":["id","type","other_id"]}
         },
         {
             "name": "memory_feedback",

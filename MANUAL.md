@@ -154,6 +154,35 @@ qmemory forget 01M978C9             # arquiva
 
 Nada é apagado de verdade: o que sai vai para `.archive/` dentro da loja.
 
+### Relações entre memórias e contradições
+
+Memórias podem se ligar com um tipo: `causes` (causa), `fixes` (corrige), `contradicts`
+(contradiz) e `relates` (ligada a). A relação fica no frontmatter da primeira; a outra ponta vê a
+relação inversa ("corrigida por", "causada por").
+
+```sh
+qmemory remember "Rollback automático quando o /health falha" -t procedural --rel fixes:01M9HK0N
+qmemory relate 01M9HK0P causes 01M9HK0Q          # a decisão causou o incidente
+qmemory relate 01M9HK0P contradicts 01M9HK0R     # as duas não podem valer juntas
+qmemory relate 01M9HK0P contradicts 01M9HK0R --remove
+qmemory show 01M9HK0N                            # mostra as relações das duas pontas
+```
+
+**Aviso de contradição.** Ao gravar, o qmemory procura memórias parecidas que digam o contrário:
+uma nega e a outra afirma ("usa pnpm" × "não usa pnpm"), palavras opostas ("sempre" × "nunca",
+"ligado" × "desligado") ou números diferentes ("Postgres 16" × "Postgres 15"). Sem LLM, então é
+um aviso, não uma certeza:
+
+```
+✓ gravada 01M9HK1A… em project
+  ⚡ pode contradizer 01M9HK0N em project: O projeto usa pnpm (um texto nega o que o outro afirma)
+```
+
+Duas memórias que se contradizem **nunca são juntadas** numa só. Para resolver: se a nova corrige
+a antiga, grave com `--supersedes`; se as duas valem (em contextos diferentes), marque com
+`relate … contradicts`. No `context`, memórias marcadas como contraditórias vêm com ⚡, para o
+agente conferir qual vale. `qmemory conflicts` lista os pares marcados (⚡) e os suspeitos (?).
+
 ## 7. Importar o que você já tem
 
 Comece com `--dry-run` para ver o que entraria. Importar de novo é seguro: o que não mudou na fonte
@@ -276,6 +305,7 @@ Ferramentas que o agente ganha:
 | `memory_recall` | Buscar sobre um assunto |
 | `memory_remember` | Gravar (passa pelo porteiro) |
 | `memory_feedback` | Confirmar ou rejeitar uma memória ⚠ |
+| `memory_relate` | Ligar duas memórias (causes, fixes, contradicts, relates) |
 | `memory_forget` | Arquivar |
 | `memory_list` | Listar as mais recentes |
 
@@ -419,13 +449,15 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | Comando | O que faz |
 |---|---|
 | `init [--project] [--team NOME --path PASTA]` | Prepara as lojas |
-| `remember TEXTO` (`add`) | Grava. `-t`, `--title`, `--tag`, `-i`, `-c`, `--source`, `--scope`, `--ttl`, `--supersedes`, `--json` |
+| `remember TEXTO` (`add`) | Grava. `-t`, `--title`, `--tag`, `-i`, `-c`, `--source`, `--scope`, `--ttl`, `--supersedes`, `--rel TIPO:ID`, `--json` |
 | `recall CONSULTA` (`search`) | Busca. `-t`, `--scope`, `-n`, `--json` |
 | `context [CONSULTA] [--budget N] [--hook]` | Bloco para o contexto |
 | `show ID` | Mostra uma memória inteira |
 | `list` (`ls`) | Lista as mais recentes. `-t`, `--scope`, `-n`, `--json` |
 | `feedback ID confirm\|reject` | Ciclo de conferência |
 | `forget ID` | Arquiva |
+| `relate A causes\|fixes\|contradicts\|relates B [--remove]` | Liga duas memórias |
+| `conflicts [--json]` | Pares que se contradizem (marcados e suspeitos) |
 | `import claude-md [ARQUIVOS] [-t tipo]` (`agents-md`) | CLAUDE.md e AGENTS.md por seção |
 | `import claude-memory [PASTA]` | Memórias do Claude Code |
 | `import obsidian COFRE [--pasta NOME=tipo] [--all]` | Cofre do Obsidian, seletivo |

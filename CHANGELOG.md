@@ -2,6 +2,10 @@
 
 ## Ainda sem versão
 
+- Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`, `relates`): `remember --rel`,
+  `qmemory relate`, `memory_relate` no MCP, as duas pontas no `show`, `recall` e `context`.
+- Aviso de contradição na escrita (negação, palavras opostas, números diferentes) e
+  `qmemory conflicts`. Correção: "usa pnpm" e "não usa pnpm" eram juntadas numa só memória.
 - Busca semântica opcional com embeddings locais: `qmemory embed --on` (Ollama nesta máquina,
   modelo padrão `embeddinggemma`). Mistura palavras e sentido, acha memórias sem palavra em comum,
   calcula vetores só do que mudou e segue só por palavras se o Ollama cair. Desligada por padrão;

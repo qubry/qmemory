@@ -111,6 +111,63 @@ impl Source {
     }
 }
 
+/// Tipo de relação entre duas memórias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Rel {
+    /// Esta memória causa a outra (ex.: uma decisão que causou um incidente).
+    Causes,
+    /// Esta memória corrige a outra (ex.: a solução de um bug registrado).
+    Fixes,
+    /// As duas dizem coisas que não podem ser verdade juntas: conferir antes de usar.
+    Contradicts,
+    /// Ligadas, sem tipo mais forte.
+    Relates,
+}
+
+impl Rel {
+    pub const ALL: [Rel; 4] = [Rel::Causes, Rel::Fixes, Rel::Contradicts, Rel::Relates];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rel::Causes => "causes",
+            Rel::Fixes => "fixes",
+            Rel::Contradicts => "contradicts",
+            Rel::Relates => "relates",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Rel> {
+        Rel::ALL.into_iter().find(|r| r.as_str() == s)
+    }
+
+    /// Como ler a relação vista da outra ponta.
+    pub fn inverse_label(self) -> &'static str {
+        match self {
+            Rel::Causes => "causada por",
+            Rel::Fixes => "corrigida por",
+            Rel::Contradicts => "contradita por",
+            Rel::Relates => "ligada a",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Rel::Causes => "causa",
+            Rel::Fixes => "corrige",
+            Rel::Contradicts => "contradiz",
+            Rel::Relates => "ligada a",
+        }
+    }
+}
+
+/// Uma relação gravada no frontmatter: `{rel: fixes, id: 01J…}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relation {
+    pub rel: Rel,
+    pub id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
@@ -138,6 +195,9 @@ pub struct Meta {
     /// Reimportar a mesma origem atualiza a memória em vez de duplicar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imported_from: Vec<String>,
+    /// Relações tipadas com outras memórias (`qmemory relate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<Relation>,
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +282,7 @@ mod tests {
                 supersedes: vec![],
                 superseded_by: None,
                 imported_from: vec![],
+                relations: vec![],
             },
             body: "O projeto usa pnpm.\n\n- nunca npm".into(),
         }
@@ -252,7 +313,9 @@ mod tests {
                    updated: 2026-12-01T00:00:00Z\n---\n\nTexto antigo.\n";
         let m = Memory::parse(old).unwrap();
         assert!(m.meta.imported_from.is_empty());
+        assert!(m.meta.relations.is_empty());
         assert!(!m.render().contains("imported_from"));
+        assert!(!m.render().contains("relations"));
     }
 
     #[test]
@@ -261,6 +324,21 @@ mod tests {
         m.meta.imported_from = vec!["claude-md:CLAUDE.md#build".into()];
         let back = Memory::parse(&m.render()).unwrap();
         assert_eq!(back.meta.imported_from, m.meta.imported_from);
+    }
+
+    #[test]
+    fn keeps_relations() {
+        let mut m = sample();
+        m.meta.relations = vec![Relation {
+            rel: Rel::Fixes,
+            id: "01JOUTRA".into(),
+        }];
+        let text = m.render();
+        assert!(text.contains("rel: fixes"), "{text}");
+        assert_eq!(
+            Memory::parse(&text).unwrap().meta.relations,
+            m.meta.relations
+        );
     }
 
     #[test]

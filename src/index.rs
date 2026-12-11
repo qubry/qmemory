@@ -2,7 +2,7 @@
 //! o índice é atualizado sozinho a cada comando e pode ser apagado e refeito
 //! (`qmemory reindex`). Também guarda as estatísticas de uso, que são locais.
 
-use crate::memory::{Kind, Memory, Meta, Source};
+use crate::memory::{Kind, Memory, Meta, Rel, Source};
 use crate::store::{Store, VaultOpts};
 use crate::util;
 use anyhow::{Context, Result};
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 pub struct Index {
     conn: Connection,
@@ -48,6 +48,7 @@ impl Index {
         if version != SCHEMA_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS vectors;
+                 DROP TABLE IF EXISTS relations;
                  CREATE TABLE files(
                     path TEXT PRIMARY KEY, file TEXT NOT NULL, root TEXT NOT NULL,
                     mtime INTEGER NOT NULL, size INTEGER NOT NULL, id TEXT NOT NULL,
@@ -58,6 +59,12 @@ impl Index {
                  CREATE VIRTUAL TABLE fts USING fts5(
                     path UNINDEXED, title, tags, body,
                     tokenize = 'unicode61 remove_diacritics 2');
+                 CREATE TABLE relations(
+                    path TEXT NOT NULL, from_id TEXT NOT NULL, rel TEXT NOT NULL,
+                    to_id TEXT NOT NULL);
+                 CREATE INDEX relations_from ON relations(from_id);
+                 CREATE INDEX relations_to ON relations(to_id);
+                 CREATE INDEX relations_path ON relations(path);
                  CREATE TABLE vectors(
                     path TEXT PRIMARY KEY, model TEXT NOT NULL, hash TEXT NOT NULL,
                     vec BLOB NOT NULL);
@@ -138,6 +145,12 @@ impl Index {
                         "INSERT INTO fts(path, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
                         params![key, m.meta.title, m.meta.tags.join(" "), m.body],
                     )?;
+                    for r in &m.meta.relations {
+                        tx.execute(
+                            "INSERT INTO relations(path, from_id, rel, to_id) VALUES (?1, ?2, ?3, ?4)",
+                            params![key, m.meta.id, r.rel.as_str(), r.id],
+                        )?;
+                    }
                 }
             }
             for gone in existing.keys().filter(|k| !seen.contains(*k)) {
@@ -152,7 +165,7 @@ impl Index {
     /// Apaga tudo do índice (menos o uso) para ser refeito do zero.
     pub fn clear(&mut self) -> Result<()> {
         self.conn
-            .execute_batch("DELETE FROM files; DELETE FROM fts;")?;
+            .execute_batch("DELETE FROM files; DELETE FROM fts; DELETE FROM relations;")?;
         Ok(())
     }
 
@@ -261,6 +274,39 @@ impl Index {
         Ok(rows
             .map(|r| r.map(|(e, _)| e))
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Relações que tocam a memória, nas duas direções: (rel, outro id, `true` se a relação
+    /// foi gravada na outra memória). Só conta memórias das lojas visíveis.
+    pub fn relations_of(&self, id: &str, roots: &[String]) -> Result<Vec<(Rel, String, bool)>> {
+        let ph = placeholders(roots.len());
+        let sql = format!(
+            "SELECT r.rel, r.to_id, 0 FROM relations r JOIN files f ON f.path = r.path
+               WHERE r.from_id = ?1 AND f.root IN ({ph})
+             UNION
+             SELECT r.rel, r.from_id, 1 FROM relations r JOIN files f ON f.path = r.path
+               WHERE r.to_id = ?1 AND f.root IN ({ph})"
+        );
+        let args: Vec<&str> = std::iter::once(id)
+            .chain(roots.iter().map(String::as_str))
+            .chain(roots.iter().map(String::as_str))
+            .collect();
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? == 1,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (rel, other, inverse) = row?;
+            if let Some(rel) = Rel::parse(&rel) {
+                out.push((rel, other, inverse));
+            }
+        }
+        Ok(out)
     }
 
     // ------------------------------------------------------------ vetores (embeddings)
@@ -372,6 +418,10 @@ impl Index {
 
 fn delete_file(tx: &rusqlite::Transaction, file: &str) -> Result<()> {
     tx.execute(
+        "DELETE FROM relations WHERE path IN (SELECT path FROM files WHERE file = ?1)",
+        [file],
+    )?;
+    tx.execute(
         "DELETE FROM fts WHERE path IN (SELECT path FROM files WHERE file = ?1)",
         [file],
     )?;
@@ -428,6 +478,7 @@ fn vault_memories(
                     supersedes: vec![],
                     superseded_by: None,
                     imported_from: vec![item.origin],
+                    relations: vec![],
                 },
                 body: item.body,
             };

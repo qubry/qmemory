@@ -340,7 +340,7 @@ fn mcp_server_speaks_json_rpc() {
         .collect();
     assert_eq!(lines.len(), 5, "notificação não tem resposta");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "qmemory");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 7);
     assert!(
         lines[2]["result"]["content"][0]["text"]
             .as_str()
@@ -908,4 +908,81 @@ fn semantic_search_is_optional_and_local() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("não é desta máquina"));
     let hits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(hits.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn relations_and_contradictions() {
+    let e = Env::new();
+    let a = e.remember(&["O projeto usa pnpm para instalar as dependências"]);
+    let a_id = a["id"].as_str().unwrap().to_string();
+
+    // Antes, "não" era ignorado e as duas se juntavam numa só, apagando o fato antigo.
+    let b = e.remember(&["O projeto não usa pnpm para instalar as dependências"]);
+    assert_eq!(b["outcome"], "admitted", "{b}");
+    let conflicts = b["conflicts"].as_array().expect("aviso de contradição");
+    assert_eq!(conflicts[0]["id"], a_id.as_str());
+    let b_id = b["id"].as_str().unwrap().to_string();
+
+    // A lista de conflitos mostra o par como suspeito.
+    let pairs: serde_json::Value = serde_json::from_str(&e.ok(&["conflicts", "--json"])).unwrap();
+    assert_eq!(pairs.as_array().unwrap().len(), 1, "{pairs}");
+    assert_eq!(pairs[0]["marked"], false);
+
+    // Marcar como contraditórias: o context avisa com ⚡ nas duas pontas.
+    e.ok(&["relate", &b_id[..10], "contradicts", &a_id[..10]]);
+    let ctx = e.ok(&["context", "pnpm"]);
+    assert_eq!(ctx.matches("⚡").count(), 3, "{ctx}"); // cabeçalho + 2 itens
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "pnpm", "--json"])).unwrap();
+    for h in hits.as_array().unwrap() {
+        assert_eq!(h["relations"][0]["rel"], "contradicts", "{h}");
+    }
+    let pairs: serde_json::Value = serde_json::from_str(&e.ok(&["conflicts", "--json"])).unwrap();
+    assert_eq!(pairs[0]["marked"], true);
+
+    // Substituir resolve: a antiga sai da busca e o aviso some.
+    let c = e.remember(&[
+        "O projeto usa npm para instalar as dependências",
+        "--supersedes",
+        &a_id[..10],
+    ]);
+    assert!(
+        c["conflicts"]
+            .as_array()
+            .is_none_or(|v| v.iter().all(|x| x["id"] != a_id.as_str()))
+    );
+
+    // fixes: gravada na solução, a outra ponta vê "corrigida por".
+    let inc = e.remember(&[
+        "Incidente: o deploy de sexta derrubou o checkout",
+        "-t",
+        "episodic",
+    ]);
+    let inc_id = inc["id"].as_str().unwrap().to_string();
+    let fix = e.remember(&[
+        "Rollback automático quando o /health falha depois do deploy",
+        "-t",
+        "procedural",
+        "--rel",
+        &format!("fixes:{}", &inc_id[..10]),
+    ]);
+    assert_eq!(fix["outcome"], "admitted");
+    let shown = e.ok(&["show", &inc_id[..10]]);
+    assert!(shown.contains("corrigida por"), "{shown}");
+    assert!(e.ok(&["context", "deploy"]).contains("corrigida por"));
+
+    // Desfazer; relação com id que não existe é recusada.
+    e.ok(&[
+        "relate",
+        &b_id[..10],
+        "contradicts",
+        &a_id[..10],
+        "--remove",
+    ]);
+    assert!(!e.ok(&["show", &a_id[..10]]).contains("contradita por"));
+    assert!(
+        !e.run(&["remember", "algo ligado a nada", "--rel", "fixes:ZZZZ"])
+            .status
+            .success()
+    );
 }

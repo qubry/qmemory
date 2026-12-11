@@ -57,10 +57,16 @@ cofres e toda escrita (`remember`, `feedback`, `forget`, `import`) recusa a loja
    fonte é sempre `agent` ou `tool` e a confiança fica limitada a 0,85.
 4. **Junção**: busca as parecidas na mesma loja e no mesmo tipo; com semelhança de Jaccard
    ≥ 0,75, a escrita atualiza a existente (texto novo, etiquetas somadas, confiança +0,05).
-5. **Substituição**: `supersedes` marca a antiga com `superseded_by`; ela sai da busca e é
+5. **Contradição**: memórias ativas parecidas (≥ 40% dos termos, sem números nem negações) que
+   dizem o contrário (negação de um lado só, par de palavras opostas ou números diferentes dos
+   dois lados) voltam como `conflicts` no resultado e nunca entram na junção do passo 4.
+6. **Substituição**: `supersedes` marca a antiga com `superseded_by`; ela sai da busca e é
    arquivada pela manutenção depois de 30 dias.
-6. **Validade**: `--ttl`, ou 24 h para `working`.
-7. **Importação**: cada item tem uma origem estável (`imported_from`, ex.: `claude-md:CLAUDE.md#build`).
+7. **Validade**: `--ttl`, ou 24 h para `working`.
+8. **Relações**: `relations: [{rel, id}]` no frontmatter (`causes`, `fixes`, `contradicts`,
+   `relates`); o índice guarda a tabela `relations` para ler as duas pontas. Itens com
+   `contradicts` vêm com ⚡ no `context`.
+9. **Importação**: cada item tem uma origem estável (`imported_from`, ex.: `claude-md:CLAUDE.md#build`).
    Se a origem já existe na loja, a memória é atualizada no lugar quando a fonte mudou, e nada
    acontece quando não mudou; se outra importação foi juntada a ela, só a primeira origem atualiza.
 

@@ -2,7 +2,7 @@
 
 use crate::config::{self, Config};
 use crate::index::{Entry, Index};
-use crate::memory::{Kind, Memory, Meta, Source};
+use crate::memory::{Kind, Memory, Meta, Rel, Relation, Source};
 use crate::policy;
 use crate::store::{self, Scope, Store};
 use crate::util;
@@ -36,6 +36,26 @@ pub struct Write {
     pub supersedes: Option<String>,
     /// Origem de uma importação (vai para `imported_from`).
     pub origin: Option<String>,
+    /// Relações com memórias existentes (o id pode ser o começo).
+    pub relations: Vec<(Rel, String)>,
+}
+
+/// Memória existente que parece dizer o contrário da que está sendo gravada.
+#[derive(Clone, Debug, Serialize)]
+pub struct Conflict {
+    pub id: String,
+    pub store: String,
+    pub title: String,
+    pub reason: String,
+}
+
+/// Uma relação vista de uma memória.
+#[derive(Clone, Debug, Serialize)]
+pub struct HitRelation {
+    pub rel: Rel,
+    pub id: String,
+    /// `true` quando a relação foi gravada na outra memória (ex.: "corrigida por").
+    pub inverse: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -47,6 +67,8 @@ pub enum Outcome {
         store: String,
         path: PathBuf,
         redacted: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<Conflict>,
     },
     /// Era parecida com uma existente: as duas viraram uma só.
     Merged {
@@ -55,6 +77,8 @@ pub enum Outcome {
         path: PathBuf,
         similarity: f64,
         redacted: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<Conflict>,
     },
     /// Barrada pelo porteiro.
     Rejected { reason: String },
@@ -83,7 +107,21 @@ pub struct Hit {
     pub updated: DateTime<Utc>,
     /// Antiga ou de baixa confiança: conferir antes de usar.
     pub stale: bool,
+    /// Relações com outras memórias, nas duas direções.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<HitRelation>,
     pub path: PathBuf,
+}
+
+impl Hit {
+    /// Ids das memórias que contradizem esta (ou que esta contradiz).
+    pub fn contradictions(&self) -> Vec<&str> {
+        self.relations
+            .iter()
+            .filter(|r| r.rel == Rel::Contradicts)
+            .map(|r| r.id.as_str())
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -245,6 +283,27 @@ impl Engine {
         tags.dedup();
         let expires = w.ttl.or_else(|| w.kind.default_ttl()).map(|d| now + d);
 
+        // Relações pedidas: os ids precisam existir (o começo do id basta).
+        let mut relations: Vec<Relation> = Vec::new();
+        for (rel, id) in &w.relations {
+            let other = self.resolve(id)?.memory.meta.id;
+            let r = Relation {
+                rel: *rel,
+                id: other,
+            };
+            if !relations.contains(&r) {
+                relations.push(r);
+            }
+        }
+
+        // Contradição: memórias parecidas que dizem o contrário. Não se juntam com a nova,
+        // e quem grava fica sabendo (a não ser a que esta substitui).
+        let replaced = match &w.supersedes {
+            Some(old) => Some(self.resolve(old)?.memory.meta.id),
+            None => None,
+        };
+        let conflicts = self.conflicts_with(&format!("{title}\n{body}"), replaced.as_deref())?;
+
         // 3. Deduplicação na entrada: parecida demais com uma existente? Junta.
         if w.supersedes.is_none() {
             let probe = format!("{title}\n{body}");
@@ -253,6 +312,7 @@ impl Engine {
             let best = candidates
                 .into_iter()
                 .filter(|(e, _)| e.memory.is_active(now))
+                .filter(|(e, _)| !conflicts.iter().any(|c| c.id == e.memory.meta.id))
                 .map(|(e, _)| {
                     let theirs =
                         util::term_set(&format!("{}\n{}", e.memory.meta.title, e.memory.body));
@@ -285,6 +345,11 @@ impl Engine {
                 }
                 // O texto mais novo vence: é o retrato mais atual.
                 m.body = body;
+                for r in relations {
+                    if r.id != m.meta.id && !m.meta.relations.contains(&r) {
+                        m.meta.relations.push(r);
+                    }
+                }
                 let path = target.write(&m, Some(&e.path))?;
                 self.index.sync(std::slice::from_ref(&target))?;
                 return Ok(Outcome::Merged {
@@ -293,6 +358,7 @@ impl Engine {
                     path,
                     similarity: sim,
                     redacted,
+                    conflicts,
                 });
             }
         }
@@ -325,6 +391,7 @@ impl Engine {
                 supersedes,
                 superseded_by: None,
                 imported_from: w.origin.into_iter().collect(),
+                relations,
             },
             body,
         };
@@ -335,7 +402,136 @@ impl Engine {
             store: target.name,
             path,
             redacted,
+            conflicts,
         })
+    }
+
+    /// Memórias ativas que parecem contradizer o texto (fora `except`).
+    fn conflicts_with(&self, text: &str, except: Option<&str>) -> Result<Vec<Conflict>> {
+        let now = Utc::now();
+        let kinds = [Kind::Semantic, Kind::Procedural, Kind::Episodic];
+        let mut out = Vec::new();
+        for (e, _) in self.index.search(text, &self.roots(None)?, &kinds, 25)? {
+            let m = &e.memory;
+            if !m.is_active(now) || Some(m.meta.id.as_str()) == except {
+                continue;
+            }
+            if let Some(reason) =
+                policy::contradiction(text, &format!("{}\n{}", m.meta.title, m.body))
+            {
+                out.push(Conflict {
+                    id: m.meta.id.clone(),
+                    store: self.store_name(&e.root),
+                    title: m.meta.title.clone(),
+                    reason,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Liga (ou, com `remove`, desliga) duas memórias com uma relação tipada.
+    /// A relação é gravada na primeira; a segunda vê a relação inversa.
+    pub fn relate(&mut self, from: &str, rel: Rel, to: &str, remove: bool) -> Result<Memory> {
+        let a = self.resolve(from)?;
+        let b = self.resolve(to)?;
+        if a.memory.meta.id == b.memory.meta.id {
+            bail!("uma memória não se relaciona com ela mesma");
+        }
+        let st = self.writable_store_of(&a)?.clone();
+        let mut m = a.memory.clone();
+        let r = Relation {
+            rel,
+            id: b.memory.meta.id.clone(),
+        };
+        if remove {
+            let before = m.meta.relations.len();
+            m.meta.relations.retain(|x| *x != r);
+            if m.meta.relations.len() == before {
+                bail!(
+                    "{} não tem a relação {} com {}",
+                    m.short_id(),
+                    rel.as_str(),
+                    b.memory.short_id()
+                );
+            }
+        } else if !m.meta.relations.contains(&r) {
+            m.meta.relations.push(r);
+        }
+        st.write(&m, Some(&a.path))?;
+        self.index.sync(std::slice::from_ref(&st))?;
+        Ok(m)
+    }
+
+    /// Relações de uma memória nas duas direções.
+    pub fn relations_of(&self, id: &str) -> Result<Vec<HitRelation>> {
+        Ok(self
+            .index
+            .relations_of(id, &self.roots(None)?)?
+            .into_iter()
+            .map(|(rel, id, inverse)| HitRelation { rel, id, inverse })
+            .collect())
+    }
+
+    /// Pares que se contradizem: os marcados com `contradicts` e os que o detector suspeita.
+    /// (id a, id b, motivo, marcado à mão?)
+    pub fn find_conflicts(&self) -> Result<Vec<(Entry, Entry, String, bool)>> {
+        let now = Utc::now();
+        let all: Vec<Entry> = self
+            .index
+            .search("", &self.roots(None)?, &[], 1_000_000)?
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| e.memory.is_active(now) && e.memory.meta.kind != Kind::Working)
+            .collect();
+        let by_id: std::collections::HashMap<&str, &Entry> =
+            all.iter().map(|e| (e.memory.meta.id.as_str(), e)).collect();
+        let mut out = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let key = |a: &str, b: &str| {
+            if a < b {
+                (a.to_string(), b.to_string())
+            } else {
+                (b.to_string(), a.to_string())
+            }
+        };
+        for e in &all {
+            for r in &e.memory.meta.relations {
+                if r.rel == Rel::Contradicts
+                    && let Some(o) = by_id.get(r.id.as_str())
+                    && seen.insert(key(&e.memory.meta.id, &r.id))
+                {
+                    out.push((
+                        (*e).clone(),
+                        (*o).clone(),
+                        "marcadas como contraditórias".into(),
+                        true,
+                    ));
+                }
+            }
+        }
+        let texts: Vec<String> = all
+            .iter()
+            .map(|e| format!("{}\n{}", e.memory.meta.title, e.memory.body))
+            .collect();
+        let sets: Vec<HashSet<String>> = texts.iter().map(|t| util::term_set(t)).collect();
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                // Filtro rápido: sem assunto em comum, nem olha.
+                if util::jaccard(&sets[i], &sets[j]) < 0.3 {
+                    continue;
+                }
+                let (a, b) = (&all[i], &all[j]);
+                if seen.contains(&key(&a.memory.meta.id, &b.memory.meta.id)) {
+                    continue;
+                }
+                if let Some(reason) = policy::contradiction(&texts[i], &texts[j]) {
+                    seen.insert(key(&a.memory.meta.id, &b.memory.meta.id));
+                    out.push((a.clone(), b.clone(), reason, false));
+                }
+            }
+        }
+        Ok(out)
     }
 
     // ---------------------------------------------------------------- importação
@@ -453,6 +649,7 @@ impl Engine {
                 ttl: None,
                 supersedes: None,
                 origin: Some(item.origin.clone()),
+                relations: vec![],
             })?;
             let r = match outcome {
                 Outcome::Admitted { id, .. } => result("nova", Some(id), None),
@@ -592,6 +789,7 @@ impl Engine {
                 confidence: conf,
                 updated: m.meta.updated,
                 stale: conf < rc.stale_below,
+                relations: self.relations_of(&m.meta.id)?,
                 path: e.path.clone(),
             });
         }
@@ -653,8 +851,9 @@ impl Engine {
         let budget = budget.unwrap_or(self.cfg.recall.budget_tokens);
         let hits = self.recall(query, &[], None, 200)?;
         let header = "## Memória (qmemory)\n\
-            Contexto lembrado de sessões anteriores. Itens com ⚠ são antigos ou de baixa confiança: \
-            confira antes de seguir e registre o resultado com memory_feedback.\n";
+            Contexto lembrado de sessões anteriores. Itens com ⚠ são antigos ou de baixa confiança, \
+            e com ⚡ contradizem outra memória: confira antes de seguir e registre o resultado com \
+            memory_feedback (ou grave a correta com supersedes).\n";
         let mut used = util::est_tokens(header);
         let mut chosen: Vec<Hit> = Vec::new();
         for h in hits {
@@ -881,7 +1080,12 @@ impl Engine {
 }
 
 fn render_item(h: &Hit) -> String {
-    let warn = if h.stale { "⚠ " } else { "" };
+    let contra = h.contradictions();
+    let warn = match (h.stale, contra.is_empty()) {
+        (_, false) => "⚡ ",
+        (true, true) => "⚠ ",
+        (false, true) => "",
+    };
     let mut meta = vec![
         h.id[..h.id.len().min(10)].to_string(),
         h.store.clone(),
@@ -892,6 +1096,17 @@ fn render_item(h: &Hit) -> String {
     }
     meta.push(format!("confiança {:.2}", h.confidence));
     meta.push(h.updated.format("%Y-%m-%d").to_string());
+    for id in contra {
+        meta.push(format!("contradiz {}", &id[..id.len().min(10)]));
+    }
+    for r in h.relations.iter().filter(|r| r.rel != Rel::Contradicts) {
+        let label = if r.inverse {
+            r.rel.inverse_label()
+        } else {
+            r.rel.label()
+        };
+        meta.push(format!("{label} {}", &r.id[..r.id.len().min(10)]));
+    }
     let body = h.body.trim();
     let single = body.lines().count() <= 1 && body.chars().count() <= 240;
     if body.is_empty() || util::fold(body) == util::fold(&h.title) {

@@ -16,7 +16,7 @@ mod util;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use engine::{Engine, Outcome, Verdict, Write};
-use memory::{Kind, Source};
+use memory::{Kind, Rel, Source};
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -78,6 +78,9 @@ enum Cmd {
         /// Id da memória que esta corrige ou substitui.
         #[arg(long)]
         supersedes: Option<String>,
+        /// Relação com outra memória: causes:ID, fixes:ID, contradicts:ID, relates:ID (pode repetir).
+        #[arg(long = "rel", value_name = "TIPO:ID")]
+        rels: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -126,6 +129,21 @@ enum Cmd {
     },
     /// Arquiva uma memória (vai para .archive/, nada é apagado).
     Forget { id: String },
+    /// Liga duas memórias: A causes|fixes|contradicts|relates B.
+    Relate {
+        from: String,
+        #[arg(value_enum)]
+        rel: Rel,
+        to: String,
+        /// Desfaz a relação.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Pares de memórias que se contradizem (marcados e suspeitos).
+    Conflicts {
+        #[arg(long)]
+        json: bool,
+    },
     /// Manutenção: validade, decaimento, substituídas e duplicadas.
     Maintain {
         /// Só mostra o que seria feito.
@@ -357,8 +375,13 @@ fn run(cli: Cli) -> Result<()> {
             scope,
             ttl,
             supersedes,
+            rels,
             json,
         } => {
+            let relations = rels
+                .iter()
+                .map(|r| parse_rel(r))
+                .collect::<Result<Vec<_>>>()?;
             let mut text = joined(&text);
             if text.trim().is_empty() || text.trim() == "-" {
                 std::io::stdin()
@@ -384,6 +407,7 @@ fn run(cli: Cli) -> Result<()> {
                 ttl,
                 supersedes,
                 origin: None,
+                relations,
             })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -394,17 +418,20 @@ fn run(cli: Cli) -> Result<()> {
                         store,
                         path,
                         redacted,
+                        conflicts,
                     } => {
                         println!("✓ gravada {id} em {store}\n  {}", path.display());
                         if *redacted > 0 {
                             println!("  {redacted} segredo(s) ocultado(s) antes de gravar");
                         }
+                        print_conflicts(id, conflicts);
                     }
                     Outcome::Merged {
                         id,
                         store,
                         similarity,
                         redacted,
+                        conflicts,
                         ..
                     } => {
                         println!(
@@ -414,6 +441,7 @@ fn run(cli: Cli) -> Result<()> {
                         if *redacted > 0 {
                             println!("  {redacted} segredo(s) ocultado(s) antes de gravar");
                         }
+                        print_conflicts(id, conflicts);
                     }
                     Outcome::Rejected { reason } => {
                         eprintln!("✗ não gravada: {reason}");
@@ -497,6 +525,23 @@ fn run(cli: Cli) -> Result<()> {
                 "\nconfiança efetiva hoje: {:.2}",
                 eng.confidence_of(&e, chrono::Utc::now())
             );
+            for r in eng.relations_of(&e.memory.meta.id)? {
+                let label = if r.inverse {
+                    r.rel.inverse_label()
+                } else {
+                    r.rel.label()
+                };
+                let title = eng
+                    .resolve(&r.id)
+                    .map(|o| o.memory.meta.title)
+                    .unwrap_or_else(|_| "(fora das lojas visíveis)".into());
+                let mark = if r.rel == Rel::Contradicts {
+                    "⚡ "
+                } else {
+                    ""
+                };
+                println!("{mark}{label} {}  {title}", &r.id[..r.id.len().min(10)]);
+            }
             if eng
                 .stores
                 .iter()
@@ -546,6 +591,61 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("✓ {}: confiança {:.2}", m.meta.id, m.meta.confidence);
             }
+            Ok(())
+        }
+        Cmd::Relate {
+            from,
+            rel,
+            to,
+            remove,
+        } => {
+            let mut eng = Engine::open(&cwd)?;
+            let m = eng.relate(&from, rel, &to, remove)?;
+            let other = eng.resolve(&to)?;
+            println!(
+                "✓ {} {}{} {}",
+                m.meta.id,
+                if remove { "não " } else { "" },
+                rel.label(),
+                other.memory.meta.id
+            );
+            Ok(())
+        }
+        Cmd::Conflicts { json } => {
+            let eng = Engine::open(&cwd)?;
+            let pairs = eng.find_conflicts()?;
+            if json {
+                let v: Vec<_> = pairs
+                    .iter()
+                    .map(|(a, b, reason, marked)| {
+                        serde_json::json!({
+                            "a": {"id": a.memory.meta.id, "title": a.memory.meta.title, "store": eng.store_name(&a.root)},
+                            "b": {"id": b.memory.meta.id, "title": b.memory.meta.title, "store": eng.store_name(&b.root)},
+                            "reason": reason, "marked": marked,
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            if pairs.is_empty() {
+                println!("Nenhuma contradição à vista.");
+                return Ok(());
+            }
+            for (a, b, reason, marked) in &pairs {
+                println!(
+                    "{} {}  {}\n   × {}  {}\n     ({reason})",
+                    if *marked { "⚡" } else { "?" },
+                    a.memory.short_id(),
+                    a.memory.meta.title,
+                    b.memory.short_id(),
+                    b.memory.meta.title
+                );
+            }
+            println!(
+                "\n⚡ marcadas · ? suspeitas. Resolva com: qmemory remember \"...\" --supersedes ID, \
+                 qmemory feedback ID reject, ou marque com qmemory relate A contradicts B"
+            );
             Ok(())
         }
         Cmd::Forget { id } => {
@@ -765,6 +865,36 @@ fn cmd_import(cwd: &std::path::Path, from: ImportFrom) -> Result<()> {
     Ok(())
 }
 
+/// Lê `fixes:01J…`.
+fn parse_rel(s: &str) -> Result<(Rel, String)> {
+    let (rel, id) = s
+        .split_once(':')
+        .context("use --rel TIPO:ID (ex.: --rel fixes:01J8ABCD)")?;
+    let rel = Rel::parse(rel.trim()).with_context(|| {
+        format!("relação inválida: {rel} (causes, fixes, contradicts, relates)")
+    })?;
+    Ok((rel, id.trim().to_string()))
+}
+
+fn print_conflicts(id: &str, conflicts: &[engine::Conflict]) {
+    for c in conflicts {
+        println!(
+            "  ⚡ pode contradizer {} em {}: {} ({})",
+            &c.id[..c.id.len().min(10)],
+            c.store,
+            c.title,
+            c.reason
+        );
+    }
+    if !conflicts.is_empty() {
+        let short = &id[..id.len().min(10)];
+        println!(
+            "  se a nova corrige a antiga: qmemory forget {short} e grave de novo com --supersedes ID;\n  \
+             se as duas valem, marque: qmemory relate {short} contradicts ID"
+        );
+    }
+}
+
 fn cmd_session_end(cwd: &std::path::Path, transcript: Option<PathBuf>, hook: bool) -> Result<()> {
     let mut session_cwd = cwd.to_path_buf();
     let transcript = match transcript {
@@ -840,6 +970,7 @@ fn accept_pending(
         ttl: None,
         supersedes: None,
         origin: p.session_id.as_ref().map(|s| format!("claude-session:{s}")),
+        relations: vec![],
     })?;
     Ok(match out {
         Outcome::Admitted { id, store, .. } => {
