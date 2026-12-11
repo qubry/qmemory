@@ -22,7 +22,7 @@
 - [x] Busca semântica opcional com embeddings locais (desligada por padrão) (`qmemory embed`, Ollama, 11/12/2026)
 - [x] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição (`relate`, `conflicts`, 11/12/2026)
 - [x] Painel no QStudio e no QAgents (ver, editar e conferir memórias) (`qmemory ui`; comando no QStudio, janela no QAgents; os dois registram o MCP sozinhos, 11/12/2026)
-- [ ] Servidor HTTP opcional para times sem git
+- [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
 - [ ] Índice no QDBLite quando ele for público e tiver busca de texto
 
 ## Depois

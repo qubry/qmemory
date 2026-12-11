@@ -2,6 +2,10 @@
 
 ## Ainda sem versão
 
+- Memória de time sem git: `qmemory team-server serve` guarda a pasta do time e
+  `qmemory init --team NOME --url URL --token-env VAR` liga uma cópia local que o `qmemory sync`
+  sincroniza em três vias (arquivar propaga; edição dos dois lados guarda a perdedora em
+  `.archive/`). Tokens por pessoa, só leitura ou escrita, guardados como SHA-256 e revogáveis.
 - `qmemory ui`: painel web local para listar, buscar, editar, confirmar, rejeitar, arquivar e ligar
   memórias, com abas de contradições, sugestões de sessão e contexto. Só em `127.0.0.1`, com token
   por execução; um painel aberto serve qualquer projeto e é reaproveitado (`~/.qmemory/ui.json`).

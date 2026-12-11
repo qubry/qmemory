@@ -63,7 +63,7 @@ Confira com `qmemory --version`.
 |---|---|---|
 | `user` | `~/.qmemory/memories` | Só você |
 | `project` | `<projeto>/.qmemory` | Quem clonar o projeto (vai para o git) |
-| `team:<nome>` | Um repositório git só de memórias | O time, pelo `qmemory sync` |
+| `team:<nome>` | Um repositório git só de memórias, ou a cópia local de um `team-server` | O time, pelo `qmemory sync` |
 
 **Fonte (proveniência)**: quem escreveu pesa na confiança. Pessoa (`user`) 1,0 · agente (`agent`)
 0,75 · ferramenta (`tool`) 0,65 · importação (`import`) 0,55.
@@ -364,6 +364,36 @@ qmemory sync            # commit, pull --rebase e push
 
 Cada memória tem nome único (ULID), então duas pessoas gravando ao mesmo tempo não geram conflito.
 
+**Time sem git:** um servidor pequeno guarda a pasta do time, e cada pessoa tem uma cópia local
+(continuam sendo arquivos Markdown, com busca e painel como qualquer loja).
+
+No servidor (uma máquina do time, um VPS):
+
+```sh
+qmemory team-server token add ana --dir /srv/memoria            # mostra o token uma vez só
+qmemory team-server token add ci --dir /srv/memoria --read-only # só recebe
+qmemory team-server serve --dir /srv/memoria --bind 0.0.0.0 --port 7420
+```
+
+Fora de uma rede de confiança, ponha um proxy com HTTPS na frente (Caddy, nginx). O servidor
+guarda só o SHA-256 dos tokens (em `.qmemory-server.json`, só o dono lê); `token list` mostra quem
+tem acesso e `token remove` revoga na hora, sem reiniciar.
+
+Em cada pessoa:
+
+```sh
+export QMEMORY_TEAM_TOKEN=qm_...      # ou guarde no qkey e exporte de lá
+qmemory init --team plataforma --url https://memoria.exemplo.com --token-env QMEMORY_TEAM_TOKEN
+qmemory sync                          # traz e envia as diferenças
+```
+
+A cópia local fica em `~/.qmemory/teams/<nome>/` (`--path` escolhe outra). O `sync` compara os dois
+lados com o estado da última vez: o que mudou de um lado só vai para o outro; arquivar num lado
+arquiva no outro; editado dos dois lados, fica a versão com `updated` mais novo e a outra vai para
+`.archive/` como `…conflito-local-…` ou `…conflito-servidor-…`. Nada é apagado. Memórias `working`
+não saem da máquina. Com token só de leitura, as mudanças locais ficam locais (o `sync` avisa).
+`http://` só é aceito para `127.0.0.1`/`localhost`, ou com `allow_insecure = true` no `[[team]]`.
+
 ## 10. Manutenção
 
 ```sh
@@ -493,6 +523,8 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `pending [list\|show ID\|accept ID\|reject ID]` | Sugestões esperando aceite (`--all` no accept e no reject) |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
+| `team-server serve --dir P [--bind] [--port]` | Servidor HTTP da memória de um time sem git |
+| `team-server token add\|list\|remove` | Tokens do servidor (`--read-only` para só leitura) |
 | `ui [--no-open] [--port N] [--new]` | Painel web local para ver, editar e conferir |
 | `install claude\|codex [--apply]` | Liga aos agentes |
 | `stats` | Números por loja e tipo |

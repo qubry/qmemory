@@ -43,7 +43,7 @@ fn ui_file() -> Result<PathBuf> {
 }
 
 /// Codifica um trecho para ir na URL (`%XX` fora de letras, números e `-_.~/`).
-fn encode(s: &str) -> String {
+pub fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
@@ -169,7 +169,7 @@ fn json_response(status: u16, v: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 /// Decodifica `%XX` e `+` de um trecho da URL.
-fn decode(s: &str) -> String {
+pub fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -98,6 +98,20 @@ por sessão. `pending accept` grava com `remember`: tipo `episodic`, fonte `tool
   `embeddinggemma` e `nomic-embed-text`.
 - Abaixo de 0,35 de confiança efetiva, a memória vem com `stale: true` / ⚠.
 
+## Time sem git (`team-server` e `src/teamsync.rs`)
+
+O servidor guarda uma pasta de loja comum. API (`Authorization: Bearer`, papel `read` ou `write`):
+`GET /v1/info`, `GET /v1/files` (caminho relativo → SHA-256, ativos e `.archive/`),
+`GET /v1/file?path=`, `PUT /v1/file?path=&base=<hash>` (concorrência otimista: 409 se o servidor
+mudou; o corpo precisa ser uma memória válida, até 1 MB) e `POST /v1/archive?path=&base=`. Caminhos
+só no formato `<tipo>/<nome>.md` ou `.archive/<tipo>/<nome>.md`, sem `working`. Tokens em
+`.qmemory-server.json` (0600) só como SHA-256, relidos a cada pedido.
+
+O cliente é uma loja `team` comum apontando para uma cópia local; `.qmemory-sync.json` guarda o
+hash de cada arquivo na última sincronização (a base da comparação em três vias). O motor, o índice
+e o painel não sabem que existe servidor. HTTPS pelo `ureq` com rustls; `http://` só local ou com
+`allow_insecure`.
+
 ## Painel (`qmemory ui`)
 
 Servidor HTTP (`tiny_http`) só em `127.0.0.1`. A página não tem dados; a API (`/api/info`,

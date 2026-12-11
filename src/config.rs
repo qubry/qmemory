@@ -28,11 +28,23 @@ pub struct UserCfg {
     pub name: Option<String>,
 }
 
-/// Memória compartilhada por um time: um repositório git com memórias.
+/// Memória compartilhada por um time: um repositório git com memórias, ou uma cópia local
+/// de um servidor `qmemory team-server` (com `url`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamCfg {
     pub name: String,
     pub path: PathBuf,
+    /// Servidor do time (sem git). Com ele, `qmemory sync` troca as memórias por HTTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Token do servidor. Prefira `token_env` (variável de ambiente, por exemplo vinda do qkey).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    /// Aceita `http://` fora da máquina (só em rede de confiança).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure: bool,
 }
 
 /// Cofre do Obsidian como loja só de leitura: as notas entram na busca sem ser copiadas,

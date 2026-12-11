@@ -12,6 +12,7 @@ mod policy;
 mod server;
 mod session;
 mod store;
+mod teamsync;
 mod util;
 
 use anyhow::{Context, Result, bail};
@@ -36,18 +37,71 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum TeamServerCmd {
+    /// Serve a pasta do time.
+    Serve {
+        /// Pasta onde ficam as memórias do time no servidor.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Endereço (0.0.0.0 para a rede; ponha HTTPS na frente fora de rede de confiança).
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        #[arg(short, long, default_value_t = 7420)]
+        port: u16,
+    },
+    /// Tokens de acesso: cada pessoa ou máquina com o seu.
+    Token {
+        #[command(subcommand)]
+        action: TokenCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Cria (ou troca) o token de alguém; ele aparece uma vez só.
+    Add {
+        name: String,
+        #[arg(long)]
+        dir: PathBuf,
+        /// Só lê: recebe as memórias do time, mas não envia.
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Lista quem tem token (sem mostrar os tokens).
+    List {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Revoga o token de alguém.
+    Remove {
+        name: String,
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Prepara a memória pessoal, a do projeto (--project) ou a de um time (--team).
     Init {
         /// Cria .qmemory/ na raiz do projeto atual.
         #[arg(long)]
         project: bool,
-        /// Registra uma memória de time (um repositório git) com este nome.
-        #[arg(long, value_name = "NOME", requires = "path")]
+        /// Registra uma memória de time (um repositório git, ou um servidor com --url) com este nome.
+        #[arg(long, value_name = "NOME")]
         team: Option<String>,
-        /// Pasta do repositório do time.
+        /// Pasta do repositório do time (com --url: a cópia local; padrão ~/.qmemory/teams/NOME).
         #[arg(long)]
         path: Option<PathBuf>,
+        /// Servidor do time (`qmemory team-server`), para times sem git.
+        #[arg(long, requires = "team")]
+        url: Option<String>,
+        /// Variável de ambiente com o token do servidor (recomendado).
+        #[arg(long, requires = "url", conflicts_with = "token")]
+        token_env: Option<String>,
+        /// Token do servidor (fica no config.toml).
+        #[arg(long, requires = "url")]
+        token: Option<String>,
     },
     /// Grava uma memória (o texto também pode vir pela entrada padrão).
     #[command(visible_alias = "add")]
@@ -186,6 +240,11 @@ enum Cmd {
     },
     /// Servidor MCP por stdio, para Claude Code, Codex, QStudio, QAgents e outros.
     Mcp,
+    /// Servidor HTTP da memória de um time sem git (cada pessoa sincroniza com `qmemory sync`).
+    TeamServer {
+        #[command(subcommand)]
+        action: TeamServerCmd,
+    },
     /// Painel web local para ver, editar e conferir memórias (o mesmo do QStudio e do QAgents).
     Ui {
         /// Porta (0 = uma livre).
@@ -390,7 +449,66 @@ fn run(cli: Cli) -> Result<()> {
             project,
             team,
             path,
-        } => cmd_init(&cwd, project, team, path),
+            url,
+            token_env,
+            token,
+        } => cmd_init(&cwd, project, team, path, url, token_env, token),
+        Cmd::TeamServer { action } => match action {
+            TeamServerCmd::Serve { dir, bind, port } => {
+                teamsync::serve(teamsync::ServeOpts { dir, bind, port })
+            }
+            TeamServerCmd::Token { action } => match action {
+                TokenCmd::Add {
+                    name,
+                    dir,
+                    read_only,
+                } => {
+                    let role = if read_only {
+                        teamsync::Role::Read
+                    } else {
+                        teamsync::Role::Write
+                    };
+                    std::fs::create_dir_all(&dir)?;
+                    let token = teamsync::add_token(&dir, &name, role)?;
+                    println!("{token}");
+                    eprintln!(
+                        "✓ token de {name} ({}). Ele não aparece de novo: passe para a pessoa por um canal seguro (o qkey serve).",
+                        if read_only {
+                            "só leitura"
+                        } else {
+                            "leitura e escrita"
+                        }
+                    );
+                    Ok(())
+                }
+                TokenCmd::List { dir } => {
+                    let cfg = teamsync::ServerCfg::load(&dir)?;
+                    if cfg.tokens.is_empty() {
+                        println!("Nenhum token.");
+                    }
+                    for t in cfg.tokens {
+                        println!(
+                            "{:<20} {:<6} criado em {}",
+                            t.name,
+                            match t.role {
+                                teamsync::Role::Read => "leitura",
+                                teamsync::Role::Write => "escrita",
+                            },
+                            &t.created[..10]
+                        );
+                    }
+                    Ok(())
+                }
+                TokenCmd::Remove { name, dir } => {
+                    if teamsync::remove_token(&dir, &name)? {
+                        println!("✓ token de {name} revogado");
+                    } else {
+                        println!("{name} não tinha token");
+                    }
+                    Ok(())
+                }
+            },
+        },
         Cmd::Remember {
             text,
             kind,
@@ -714,6 +832,21 @@ fn run(cli: Cli) -> Result<()> {
                 !matches!(s.scope, store::Scope::User | store::Scope::Vault) && s.exists()
             }) {
                 any = true;
+                let remote = (s.scope == store::Scope::Team)
+                    .then(|| {
+                        eng.cfg
+                            .teams
+                            .iter()
+                            .find(|t| format!("team:{}", t.name) == s.name && t.url.is_some())
+                    })
+                    .flatten();
+                if let Some(t) = remote {
+                    match teamsync::sync(t, &s.root) {
+                        Ok(r) => println!("✓ {}: {r}", s.name),
+                        Err(e) => println!("✗ {}: {e:#}", s.name),
+                    }
+                    continue;
+                }
                 match integrate::sync_store(s, &eng.author, push) {
                     Ok(r) => println!("✓ {}: {r}", s.name),
                     Err(e) => println!("✗ {}: {e:#}", s.name),
@@ -1178,6 +1311,9 @@ fn cmd_init(
     project: bool,
     team: Option<String>,
     path: Option<PathBuf>,
+    url: Option<String>,
+    token_env: Option<String>,
+    token: Option<String>,
 ) -> Result<()> {
     let home = config::home()?;
     let mut cfg = config::Config::load(&home)?;
@@ -1201,10 +1337,18 @@ fn cmd_init(
             s.root.display()
         );
     }
-    if let (Some(name), Some(path)) = (team, path) {
-        if name.is_empty() || name.contains(char::is_whitespace) {
+    if let Some(name) = team {
+        if name.is_empty() || name.contains(char::is_whitespace) || name.contains('/') {
             bail!("nome de time inválido: {name}");
         }
+        if let Some(u) = &url {
+            teamsync::check_url(u, false)?;
+        }
+        let path = match (path, &url) {
+            (Some(p), _) => p,
+            (None, Some(_)) => home.join("teams").join(&name),
+            (None, None) => bail!("--team precisa de --path (repositório git) ou --url (servidor)"),
+        };
         let path = config::expand(&path);
         let path = if path.is_absolute() {
             path
@@ -1222,10 +1366,16 @@ fn cmd_init(
         cfg.teams.push(config::TeamCfg {
             name: name.clone(),
             path,
+            url: url.clone(),
+            token,
+            token_env,
+            allow_insecure: false,
         });
         cfg.save(&home)?;
         println!("✓ memória do time {name} em {}", s.root.display());
-        if !s.root.join(".git").exists() {
+        if let Some(u) = &url {
+            println!("  servidor {u}: rode `qmemory sync` para trazer as memórias do time");
+        } else if !s.root.join(".git").exists() {
             println!(
                 "  dica: transforme a pasta num repositório git com remoto para o time sincronizar (qmemory sync)"
             );

@@ -1246,3 +1246,191 @@ fn ui_reuses_the_running_panel_for_any_project() {
     child.kill().unwrap();
     let _ = child.wait();
 }
+
+#[test]
+fn team_server_syncs_without_git() {
+    use std::io::{BufRead, BufReader};
+    let a = Env::new();
+    let b = Env::new();
+    let srv = a._tmp.path().join("servidor");
+    let token = |name: &str, extra: &[&str]| -> String {
+        let mut args = vec![
+            "team-server",
+            "token",
+            "add",
+            name,
+            "--dir",
+            srv.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        a.ok(&args).trim().to_string()
+    };
+    let ta = token("ana", &[]);
+    let tb = token("bia", &[]);
+    let tr = token("leitor", &["--read-only"]);
+    assert!(ta.starts_with("qm_") && ta != tb);
+    let listed = a.ok(&[
+        "team-server",
+        "token",
+        "list",
+        "--dir",
+        srv.to_str().unwrap(),
+    ]);
+    assert!(listed.contains("leitor") && listed.contains("leitura") && !listed.contains(&ta));
+    // O servidor nunca guarda o token em si.
+    assert!(
+        !std::fs::read_to_string(srv.join(".qmemory-server.json"))
+            .unwrap()
+            .contains(&ta)
+    );
+
+    let mut child = a
+        .cmd(&[
+            "team-server",
+            "serve",
+            "--dir",
+            srv.to_str().unwrap(),
+            "--port",
+            "0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    let url = url.trim().to_string();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+
+    // Sem HTTPS fora da máquina, recusa.
+    let out = a.run(&[
+        "init",
+        "--team",
+        "x",
+        "--url",
+        "http://exemplo.com",
+        "--token-env",
+        "T",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("HTTPS"));
+
+    fn join<'a>(
+        e: &'a Env,
+        url: &str,
+        var: &'a str,
+        tok: &'a str,
+    ) -> impl Fn(&[&str]) -> String + 'a {
+        e.ok(&["init", "--team", "time", "--url", url, "--token-env", var]);
+        move |args: &[&str]| -> String {
+            let out = e.cmd(args).env(var, tok).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        }
+    }
+    let run_a = join(&a, &url, "QM_TOKEN_A", &ta);
+    let run_b = join(&b, &url, "QM_TOKEN_B", &tb);
+
+    // Ana grava e sincroniza; Bia recebe.
+    let id = a.remember(&["Deploy só às terças, depois da revisão", "--scope", "team"])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(run_a(&["sync"]).contains("1 enviada"));
+    assert!(run_b(&["sync"]).contains("1 recebida"));
+    assert!(run_b(&["recall", "terças"]).contains("Deploy só às terças"));
+    assert!(run_a(&["sync"]).contains("0 recebida(s), 0 enviada(s)"));
+
+    // Os dois editam a mesma memória: a mais nova fica, a outra vai para .archive/.
+    let file = |e: &Env| -> PathBuf {
+        std::fs::read_dir(e.home.join("teams/time/semantic"))
+            .unwrap()
+            .flatten()
+            .map(|d| d.path())
+            .find(|p| p.to_string_lossy().contains(&id))
+            .unwrap()
+    };
+    let rewrite = |p: &PathBuf, body: &str, updated: &str| {
+        let text = std::fs::read_to_string(p).unwrap();
+        let (head, _) = text.rsplit_once("---\n").unwrap();
+        let head: String = head
+            .lines()
+            .map(|l| {
+                if l.starts_with("updated:") {
+                    format!("updated: {updated}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(p, format!("{head}\n---\n\n{body}\n")).unwrap();
+    };
+    rewrite(
+        &file(&a),
+        "Deploy às terças e quintas",
+        "2030-01-01T00:00:00Z",
+    );
+    rewrite(&file(&b), "Deploy só às quartas", "2029-01-01T00:00:00Z");
+    assert!(run_a(&["sync"]).contains("1 enviada"));
+    assert!(run_b(&["sync"]).contains("dos dois lados"));
+    assert!(
+        std::fs::read_to_string(file(&b))
+            .unwrap()
+            .contains("terças e quintas")
+    );
+    let kept = std::fs::read_dir(b.home.join("teams/time/.archive/semantic"))
+        .unwrap()
+        .flatten()
+        .map(|d| std::fs::read_to_string(d.path()).unwrap())
+        .collect::<Vec<_>>();
+    assert!(kept.iter().any(|t| t.contains("quartas")), "{kept:?}");
+    // A cópia guardada também vai para o servidor e para a Ana.
+    run_b(&["sync"]);
+    run_a(&["sync"]);
+    assert!(
+        std::fs::read_dir(a.home.join("teams/time/.archive/semantic"))
+            .unwrap()
+            .count()
+            >= 1
+    );
+
+    // Bia arquiva; a Ana recebe o arquivamento (nada é apagado).
+    run_b(&["forget", &id]);
+    assert!(run_b(&["sync"]).contains("arquivada"));
+    assert!(run_a(&["sync"]).contains("arquivada"));
+    assert!(!run_a(&["recall", "terças"]).contains("Deploy"));
+    assert!(
+        std::fs::read_dir(srv.join(".archive/semantic"))
+            .unwrap()
+            .flatten()
+            .any(|d| d.file_name().to_string_lossy().starts_with(&id))
+    );
+
+    // Token só de leitura: recebe, mas não envia.
+    let c = Env::new();
+    let run_c = join(&c, &url, "QM_TOKEN_C", &tr);
+    run_c(&["sync"]);
+    c.remember(&["Memória local de quem só lê o time", "--scope", "team"]);
+    assert!(run_c(&["sync"]).contains("não enviada(s)"));
+    // Token revogado: recusa.
+    a.ok(&[
+        "team-server",
+        "token",
+        "remove",
+        "leitor",
+        "--dir",
+        srv.to_str().unwrap(),
+    ]);
+    let out = c.cmd(&["sync"]).env("QM_TOKEN_C", &tr).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("recusou o token"));
+
+    child.kill().unwrap();
+    let _ = child.wait();
+}
