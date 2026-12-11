@@ -89,7 +89,7 @@ qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
 ```
 
 Sem `--apply`, o comando só mostra o que faria. Qualquer outro cliente MCP usa `qmemory mcp`
-(stdio). No QStudio e no QAgents, adicione o servidor `qmemory` com o comando `qmemory mcp`.
+(stdio). O QStudio e o QAgents acham o qmemory instalado e registram o servidor sozinhos.
 
 Ferramentas MCP:
 

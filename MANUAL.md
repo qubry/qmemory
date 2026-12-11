@@ -447,9 +447,12 @@ agente nas escritas pela linha de comando. Todos os ajustes estão em
 
 O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.dev) podem usar:
 
-- **QStudio e QAgents:** adicione o servidor MCP `qmemory` (comando `qmemory mcp`) e os agentes
-  passam a lembrar entre sessões. Um painel para ver e conferir memórias está no
-  [backlog](BACKLOG.md).
+- **QStudio:** com o qmemory instalado (Homebrew, `cargo install` ou `~/.local/bin`), o QStudio
+  registra sozinho o servidor MCP `qmemory` e ganha o comando **Qubry: Memória (qmemory)**, também
+  no menu "+" e na barra lateral da janela de agentes, que abre o painel numa aba do navegador
+  integrado, já no projeto aberto.
+- **QAgents:** os nós de IA recebem o servidor MCP `qmemory`, e o menu **Visualizar › Memória
+  (qmemory)…** (⇧⌘M) abre o painel numa janela própria.
 - **QTerminal:** qualquer agente rodando nele (Claude Code, Codex) usa o qmemory pelo
   `qmemory install`.
 - **qkey:** segredos ficam no qkey; o porteiro do qmemory oculta os que escaparem para um texto.
