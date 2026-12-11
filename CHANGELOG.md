@@ -1,6 +1,9 @@
 # Novidades
 
-## Ainda sem versão
+## 0.2.0 — 2026-12-11
+
+- Binários prontos nas Releases (macOS arm64 e x86_64, Linux x86_64 e arm64) com `SHA256SUMS`;
+  o Homebrew passa a instalar o binário, sem compilar.
 
 - Memória de time sem git: `qmemory team-server serve` guarda a pasta do time e
   `qmemory init --team NOME --url URL --token-env VAR` liga uma cópia local que o `qmemory sync`

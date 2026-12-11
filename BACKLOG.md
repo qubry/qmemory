@@ -23,8 +23,8 @@
 - [x] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição (`relate`, `conflicts`, 11/12/2026)
 - [x] Painel no QStudio e no QAgents (ver, editar e conferir memórias) (`qmemory ui`; comando no QStudio, janela no QAgents; os dois registram o MCP sozinhos, 11/12/2026)
 - [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
-- [ ] Índice no QDBLite quando ele for público e tiver busca de texto
+- [ ] ⏸ Índice no QDBLite quando ele for público e tiver busca de texto. **Bloqueado** (11/12/2026): o QDBLite ainda é privado e não tem busca de texto; o SQLite FTS5 segue como índice. Retomar quando os dois mudarem.
 
 ## Depois
 
-- [ ] CI e binários nas Releases (macOS arm64/x86_64, Linux) com checksums; o tap passa a usar os binários
+- [x] CI e binários nas Releases (macOS arm64/x86_64, Linux x86_64/arm64) com checksums; o tap passa a usar os binários (v0.2.0, 11/12/2026)

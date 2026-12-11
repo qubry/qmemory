@@ -33,8 +33,10 @@ próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents o
   velho e sem uso, e junção de duplicadas. Nada é apagado: tudo vai para `.archive/`.
 - **Para times.** A memória do projeto mora em `.qmemory/` e vai junto com o código. A memória do
   time é um repositório git próprio, sincronizado com `qmemory sync`.
-- **Zero LLM, zero nuvem, zero telemetria.** Um binário em Rust. Nenhuma chamada de rede.
-  Busca semântica opcional com embeddings locais (Ollama), desligada por padrão.
+- **Zero LLM, zero nuvem, zero telemetria.** Um binário em Rust. Nenhuma chamada de rede por
+  padrão. Busca semântica com embeddings locais (Ollama) e servidor de time sem git são opcionais.
+- **Painel local** (`qmemory ui`) para ver, editar e conferir memórias; o QStudio e o QAgents
+  abrem o mesmo painel.
 
 ## Instalação
 
@@ -45,12 +47,11 @@ brew install qubry/tap/qmemory
 Ou com o Rust 1.88 ou mais novo:
 
 ```sh
-cargo install --git https://github.com/qubry/qmemory --tag v0.1.0
+cargo install --git https://github.com/qubry/qmemory --tag v0.2.0
 ```
 
-Por enquanto o Homebrew compila a partir do código-fonte (e instala o Rust na primeira vez).
-Binários prontos para macOS e Linux chegam depois nas
-[Releases](https://github.com/qubry/qmemory/releases).
+Ou baixe o binário pronto (macOS Apple Silicon e Intel, Linux x86_64 e arm64) nas
+[Releases](https://github.com/qubry/qmemory/releases), conferindo com `shasum -a 256 -c SHA256SUMS`.
 
 ## Em 1 minuto
 
