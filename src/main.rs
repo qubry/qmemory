@@ -8,6 +8,7 @@ mod integrate;
 mod mcp;
 mod memory;
 mod policy;
+mod session;
 mod store;
 mod util;
 
@@ -143,6 +144,21 @@ enum Cmd {
         #[command(subcommand)]
         from: ImportFrom,
     },
+    /// Resumo de fim de sessão do Claude Code, sem LLM (arquivos alterados e comandos).
+    /// Vira uma sugestão em `qmemory pending`; o hook SessionEnd chama com --hook.
+    SessionEnd {
+        /// Transcript (JSONL) da sessão. Com --hook vem do JSON na entrada padrão.
+        #[arg(long)]
+        transcript: Option<PathBuf>,
+        /// Modo hook: lê o JSON do Claude Code na entrada padrão e nunca falha.
+        #[arg(long)]
+        hook: bool,
+    },
+    /// Sugestões esperando aceite (resumos de sessão).
+    Pending {
+        #[command(subcommand)]
+        action: Option<PendingCmd>,
+    },
     /// Cofres do Obsidian lidos no lugar (só leitura, sem cópia e sem decaimento).
     Vault {
         #[command(subcommand)]
@@ -215,6 +231,36 @@ enum ImportFrom {
 }
 
 #[derive(Subcommand)]
+enum PendingCmd {
+    /// Lista as sugestões (o padrão).
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mostra uma sugestão inteira.
+    Show { id: String },
+    /// Grava a sugestão como memória episódica (na loja do projeto da sessão, se houver).
+    Accept {
+        /// Id da sugestão (ou --all).
+        id: Option<String>,
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+        /// Troca o título.
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(short, long)]
+        scope: Option<String>,
+    },
+    /// Descarta a sugestão (vai para pending/.rejected/).
+    Reject {
+        id: Option<String>,
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum VaultCmd {
     /// Liga um cofre: as notas entram na busca como loja vault:<nome>, sem ser copiadas.
     /// Mesmas regras do import obsidian: Skills → procedural, MOCs e Projetos → semantic,
@@ -248,7 +294,10 @@ enum Agent {
 
 fn main() {
     let cli = Cli::parse();
-    let hook = matches!(cli.cmd, Cmd::Context { hook: true, .. });
+    let hook = matches!(
+        cli.cmd,
+        Cmd::Context { hook: true, .. } | Cmd::SessionEnd { hook: true, .. }
+    );
     if let Err(e) = run(cli) {
         if hook {
             // Um hook com erro não pode travar a sessão do agente.
@@ -412,6 +461,15 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 print!("{text}");
             }
+            // Resumos de sessões anteriores esperando: o agente pergunta se vale guardar.
+            let waiting = session::list(&eng.home)?.len();
+            if waiting > 0 {
+                println!(
+                    "\n_qmemory: {waiting} resumo(s) de sessão anterior esperando aceite. \
+                     Pergunte à pessoa se quer guardar (`qmemory pending`, depois \
+                     `qmemory pending accept ID` ou `reject ID`)._"
+                );
+            }
             Ok(())
         }
         Cmd::Show { id } => {
@@ -561,6 +619,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Import { from } => cmd_import(&cwd, from),
         Cmd::Vault { action } => cmd_vault(&cwd, action),
+        Cmd::SessionEnd { transcript, hook } => cmd_session_end(&cwd, transcript, hook),
+        Cmd::Pending { action } => {
+            cmd_pending(&cwd, action.unwrap_or(PendingCmd::List { json: false }))
+        }
         Cmd::Reindex => {
             let mut eng = Engine::open(&cwd)?;
             let n = eng.reindex()?;
@@ -651,6 +713,159 @@ fn cmd_import(cwd: &std::path::Path, from: ImportFrom) -> Result<()> {
         println!("Simulação: nada foi gravado.");
     }
     Ok(())
+}
+
+fn cmd_session_end(cwd: &std::path::Path, transcript: Option<PathBuf>, hook: bool) -> Result<()> {
+    let mut session_cwd = cwd.to_path_buf();
+    let transcript = match transcript {
+        Some(t) => t,
+        None if hook => {
+            // JSON do Claude Code: session_id, transcript_path, cwd, reason.
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let v: serde_json::Value =
+                serde_json::from_str(&input).context("JSON do hook inválido")?;
+            if let Some(c) = v.get("cwd").and_then(|c| c.as_str()) {
+                session_cwd = PathBuf::from(c);
+            }
+            PathBuf::from(
+                v.get("transcript_path")
+                    .and_then(|t| t.as_str())
+                    .context("o hook não trouxe transcript_path")?,
+            )
+        }
+        None => bail!("informe --transcript ARQUIVO.jsonl (ou use --hook)"),
+    };
+    let home = config::home()?;
+    let cfg = config::Config::load(&home)?;
+    let d = session::digest(&config::expand(&transcript))?;
+    let Some(p) = session::suggest(&d, &session_cwd, cfg.session.min_files) else {
+        if !hook {
+            println!("Sessão sem alterações que valham um resumo.");
+        }
+        return Ok(());
+    };
+    if cfg.session.auto_accept {
+        let out = accept_pending(&p, None, None)?;
+        if !hook {
+            println!("{out}");
+        }
+        return Ok(());
+    }
+    session::save(&home, &p)?;
+    if !hook {
+        println!(
+            "✓ resumo sugerido {} — {}\n  aceite com: qmemory pending accept {}",
+            &p.id[..10],
+            p.title,
+            &p.id[..10]
+        );
+    }
+    Ok(())
+}
+
+/// Grava a sugestão como memória episódica, na loja da pasta da sessão.
+fn accept_pending(
+    p: &session::Pending,
+    title: Option<String>,
+    scope: Option<String>,
+) -> Result<String> {
+    let dir = if p.cwd.is_dir() {
+        p.cwd.clone()
+    } else {
+        std::env::current_dir()?
+    };
+    let mut eng = Engine::open(&dir)?;
+    let out = eng.remember(Write {
+        text: p.body.clone(),
+        title: Some(title.unwrap_or_else(|| p.title.clone())),
+        kind: Kind::Episodic,
+        tags: p.tags.clone(),
+        importance: Some(0.4),
+        // Saída de ferramenta, mas conferida por uma pessoa ao aceitar.
+        confidence: Some(0.7),
+        source: Source::Tool,
+        agent: Some("claude-code".into()),
+        store: scope,
+        ttl: None,
+        supersedes: None,
+        origin: p.session_id.as_ref().map(|s| format!("claude-session:{s}")),
+    })?;
+    Ok(match out {
+        Outcome::Admitted { id, store, .. } => {
+            format!("✓ {} gravada como {id} em {store}", p.title)
+        }
+        Outcome::Merged { id, store, .. } => format!("✓ {} juntada com {id} em {store}", p.title),
+        Outcome::Rejected { reason } => bail!("não gravada: {reason}"),
+    })
+}
+
+fn cmd_pending(_cwd: &std::path::Path, action: PendingCmd) -> Result<()> {
+    let home = config::home()?;
+    let pick = |id: Option<String>, all: bool| -> Result<Vec<session::Pending>> {
+        match (id, all) {
+            (_, true) => session::list(&home),
+            (Some(id), false) => Ok(vec![session::find(&home, &id)?]),
+            (None, false) => bail!("informe o id da sugestão (ou --all)"),
+        }
+    };
+    match action {
+        PendingCmd::List { json } => {
+            let list = session::list(&home)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            if list.is_empty() {
+                println!("Nenhuma sugestão esperando.");
+                return Ok(());
+            }
+            for p in &list {
+                let first = p.body.lines().next().unwrap_or("");
+                println!(
+                    "{}  {}  {}\n            {}",
+                    &p.id[..10],
+                    p.created.format("%Y-%m-%d %H:%M"),
+                    p.title,
+                    first
+                );
+            }
+            println!("\nqmemory pending show ID · accept ID · reject ID (ou --all)");
+            Ok(())
+        }
+        PendingCmd::Show { id } => {
+            let p = session::find(&home, &id)?;
+            println!("# {}\n\n{}\n\npasta: {}", p.title, p.body, p.cwd.display());
+            Ok(())
+        }
+        PendingCmd::Accept {
+            id,
+            all,
+            title,
+            scope,
+        } => {
+            let list = pick(id, all)?;
+            if list.is_empty() {
+                println!("Nenhuma sugestão esperando.");
+            }
+            for p in list {
+                println!("{}", accept_pending(&p, title.clone(), scope.clone())?);
+                session::remove(&home, &p, false)?;
+            }
+            Ok(())
+        }
+        PendingCmd::Reject { id, all } => {
+            let list = pick(id, all)?;
+            if list.is_empty() {
+                println!("Nenhuma sugestão esperando.");
+            }
+            for p in list {
+                session::remove(&home, &p, true)?;
+                println!("✓ {} descartada", p.title);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_vault(cwd: &std::path::Path, action: VaultCmd) -> Result<()> {

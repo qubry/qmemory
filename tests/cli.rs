@@ -629,6 +629,20 @@ fn install_claude_respects_config_dir() {
     assert!(stdout.contains("claude-conta2"), "{stdout}");
     let settings = std::fs::read_to_string(cfg.join("settings.json")).unwrap();
     assert!(settings.contains("context --hook"), "{settings}");
+    assert!(settings.contains("session-end --hook"), "{settings}");
+    let v: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(v["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
+
+    // Rodar de novo não duplica.
+    e.cmd(&["install", "claude", "--apply"])
+        .env("CLAUDE_CONFIG_DIR", &cfg)
+        .env("PATH", &empty)
+        .output()
+        .unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(cfg.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    assert_eq!(v["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -714,4 +728,77 @@ fn obsidian_vault_is_read_only_and_does_not_decay() {
         serde_json::from_str(&e.ok(&["recall", "deploy", "--json"])).unwrap();
     assert!(hits.as_array().unwrap().is_empty());
     assert!(vault.join("DailyLog/2026-12-01.md").exists());
+}
+
+#[test]
+fn session_end_hook_suggests_and_accept_records() {
+    let e = Env::new();
+    let proj = e.proj.to_str().unwrap().to_string();
+    let transcript = e.proj.parent().unwrap().join("sessao.jsonl");
+    let lines = [
+        format!(
+            r#"{{"type":"user","cwd":"{proj}","sessionId":"abc","timestamp":"2026-12-11T10:00:00Z","message":{{"role":"user","content":"migra o build para pnpm"}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-11T10:20:00Z","message":{{"content":[{{"type":"tool_use","name":"Edit","input":{{"file_path":"{proj}/package.json"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"pnpm install"}}}}]}}}}"#
+        ),
+    ];
+    std::fs::write(&transcript, lines.join("\n")).unwrap();
+    let hook_input = serde_json::json!({
+        "session_id": "abc", "cwd": proj, "reason": "exit",
+        "transcript_path": transcript, "hook_event_name": "SessionEnd"
+    });
+
+    let mut child = e
+        .cmd(&["session-end", "--hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(hook_input.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty(), "o hook não imprime nada");
+
+    // A sessão terminar de novo troca a sugestão em vez de duplicar.
+    e.ok(&["session-end", "--transcript", transcript.to_str().unwrap()]);
+    let pending: serde_json::Value =
+        serde_json::from_str(&e.ok(&["pending", "list", "--json"])).unwrap();
+    let pending = pending.as_array().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    let body = pending[0]["body"].as_str().unwrap();
+    assert!(body.contains("- package.json"), "{body}");
+    assert!(body.contains("`pnpm install`"), "{body}");
+    assert!(body.contains("Pedido: migra o build para pnpm"), "{body}");
+
+    // Nada vira memória antes do aceite; o context avisa o agente.
+    assert!(e.md_files(&e.proj.join(".qmemory")).is_empty());
+    e.remember(&["O deploy usa make deploy e confere o /health"]);
+    assert!(e.ok(&["context"]).contains("esperando aceite"));
+
+    let id = pending[0]["id"].as_str().unwrap()[..10].to_string();
+    let out = e.ok(&["pending", "accept", &id]);
+    assert!(out.contains("em project"), "{out}");
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "pnpm", "-t", "episodic", "--json"])).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits[0]["source"], "tool");
+    assert!(e.ok(&["pending"]).contains("Nenhuma sugestão"));
+    assert!(!e.ok(&["context"]).contains("esperando aceite"));
+
+    // Sessão sem alteração não sugere nada; recusar guarda em .rejected.
+    let idle = e.proj.parent().unwrap().join("ociosa.jsonl");
+    std::fs::write(&idle, r#"{"type":"user","message":{"content":"oi"}}"#).unwrap();
+    assert!(
+        e.ok(&["session-end", "--transcript", idle.to_str().unwrap()])
+            .contains("sem alterações")
+    );
+    e.ok(&["session-end", "--transcript", transcript.to_str().unwrap()]);
+    e.ok(&["pending", "reject", "--all"]);
+    assert!(e.home.join("pending/.rejected").read_dir().unwrap().count() == 1);
 }

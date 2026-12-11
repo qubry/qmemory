@@ -2,6 +2,10 @@
 
 ## Ainda sem versão
 
+- Resumo de fim de sessão, sem LLM: `qmemory session-end` (hook `SessionEnd` do Claude Code,
+  instalado pelo `install claude`) junta pedido, arquivos alterados e comandos que mudaram algo, e
+  deixa como sugestão em `qmemory pending` (`accept`, `reject`, `show`). O `context` avisa o agente
+  quando há sugestões esperando. `[session] auto_accept` grava sem perguntar.
 - `qmemory vault add|list|remove`: cofre do Obsidian como loja só de leitura (`vault:<nome>`).
   As notas entram na busca sem cópia, com confiança fixa, sem decaimento e fora da manutenção;
   o índice relê só as notas que mudaram. Índice no esquema 2 (refeito sozinho).

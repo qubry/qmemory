@@ -11,6 +11,7 @@ pub struct Config {
     pub policy: Policy,
     pub recall: RecallCfg,
     pub maintenance: Maintenance,
+    pub session: SessionCfg,
     #[serde(rename = "team", skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamCfg>,
     /// Cofres do Obsidian lidos no lugar, sem cópia (`qmemory vault add`).
@@ -129,6 +130,25 @@ impl Default for Maintenance {
             archive_idle_days: 90,
             dedupe_similarity: 0.85,
             superseded_keep_days: 30,
+        }
+    }
+}
+
+/// Resumo de fim de sessão (`qmemory session-end`, hook SessionEnd do Claude Code).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionCfg {
+    /// Grava o resumo direto como memória, sem passar pela fila de sugestões.
+    pub auto_accept: bool,
+    /// Sessão com menos arquivos alterados que isto (e menos de 3 comandos) não gera resumo.
+    pub min_files: usize,
+}
+
+impl Default for SessionCfg {
+    fn default() -> Self {
+        SessionCfg {
+            auto_accept: false,
+            min_files: 1,
         }
     }
 }

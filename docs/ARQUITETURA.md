@@ -34,6 +34,7 @@
 | `src/policy.rs` | Porteiro: ocultação de segredos e portão de importância/confiança/tamanho |
 | `src/engine.rs` | Escrita com junção, busca com nota, contexto com orçamento, feedback, manutenção |
 | `src/import.rs` | Leitura das fontes de `qmemory import` (CLAUDE.md/AGENTS.md, Claude Code, Obsidian) |
+| `src/session.rs` | Resumo de fim de sessão (transcript do Claude Code) e fila `pending/` |
 | `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
 | `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
 | `src/config.rs` | `~/.qmemory/config.toml` |
@@ -60,6 +61,15 @@ cofres e toda escrita (`remember`, `feedback`, `forget`, `import`) recusa a loja
 7. **Importação**: cada item tem uma origem estável (`imported_from`, ex.: `claude-md:CLAUDE.md#build`).
    Se a origem já existe na loja, a memória é atualizada no lugar quando a fonte mudou, e nada
    acontece quando não mudou; se outra importação foi juntada a ela, só a primeira origem atualiza.
+
+## Resumo de fim de sessão
+
+`session-end` lê o transcript JSONL do Claude Code: título da sessão (`ai-title`), primeiro pedido
+digitado, caminhos de Edit/MultiEdit/Write/NotebookEdit e comandos do Bash. Comandos só de leitura
+saem (todas as partes, fora de aspas, são programas de leitura ou subcomandos de leitura do git;
+`>`, `<<` e `sed -i` contam como escrita). O resultado vai para `<home>/pending/<ulid>.json`, um
+por sessão. `pending accept` grava com `remember`: tipo `episodic`, fonte `tool`, confiança 0,7
+(conferida por uma pessoa), origem `claude-session:<id>`. `context` avisa quando há sugestões.
 
 ## Busca e orçamento
 

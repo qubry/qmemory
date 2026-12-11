@@ -83,17 +83,19 @@ pub fn claude_config_dir() -> Option<PathBuf> {
         .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
 }
 
-/// Claude Code: servidor MCP no escopo do usuário + hook SessionStart com o contexto.
+/// Claude Code: servidor MCP no escopo do usuário, hook SessionStart com o contexto e hook
+/// SessionEnd que sugere um resumo da sessão (`qmemory pending`).
 pub fn install_claude(apply: bool) -> Result<()> {
     let exe = exe()?;
-    let hook_cmd = format!("{exe} context --hook");
+    let start_cmd = format!("{exe} context --hook");
+    let end_cmd = format!("{exe} session-end --hook");
     let settings = claude_config_dir()
         .context("sem pasta do usuário")?
         .join("settings.json");
     println!("Claude Code:");
     println!("  1. MCP:  claude mcp add --scope user qmemory -- {exe} mcp");
     println!(
-        "  2. Hook SessionStart em {}:\n       {hook_cmd}",
+        "  2. Hooks em {}:\n       SessionStart: {start_cmd}\n       SessionEnd:   {end_cmd}",
         settings.display()
     );
     if !apply {
@@ -116,6 +118,33 @@ pub fn install_claude(apply: bool) -> Result<()> {
             .with_context(|| format!("{} não é JSON válido", settings.display()))?,
         Err(_) => json!({}),
     };
+    let added_start = add_hook(&mut v, "SessionStart", "context --hook", &start_cmd)?;
+    let added_end = add_hook(&mut v, "SessionEnd", "session-end --hook", &end_cmd)?;
+    if !added_start && !added_end {
+        println!("✓ hooks já estavam instalados");
+        return Ok(());
+    }
+    if settings.exists() {
+        std::fs::copy(&settings, settings.with_extension("json.bak-qmemory"))?;
+    }
+    std::fs::create_dir_all(settings.parent().unwrap())?;
+    std::fs::write(&settings, serde_json::to_string_pretty(&v)? + "\n")?;
+    for (added, name) in [(added_start, "SessionStart"), (added_end, "SessionEnd")] {
+        println!(
+            "✓ hook {name} {}",
+            if added {
+                "instalado"
+            } else {
+                "já estava instalado"
+            }
+        );
+    }
+    println!("  (cópia do arquivo anterior em settings.json.bak-qmemory)");
+    Ok(())
+}
+
+/// Acrescenta um hook do qmemory num evento, se ainda não houver. Devolve se acrescentou.
+fn add_hook(v: &mut Value, event: &str, marker: &str, command: &str) -> Result<bool> {
     let entries = v
         .as_object_mut()
         .context("settings.json não é um objeto")?
@@ -123,27 +152,18 @@ pub fn install_claude(apply: bool) -> Result<()> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .context("hooks não é um objeto")?
-        .entry("SessionStart")
+        .entry(event)
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .context("hooks.SessionStart não é uma lista")?;
+        .with_context(|| format!("hooks.{event} não é uma lista"))?;
     let already = entries
         .iter()
-        .any(|e| e.to_string().contains("context --hook") && e.to_string().contains("qmemory"));
+        .any(|e| e.to_string().contains(marker) && e.to_string().contains("qmemory"));
     if already {
-        println!("✓ hook já estava instalado");
-        return Ok(());
+        return Ok(false);
     }
-    entries.push(json!({"hooks":[{"type":"command","command":hook_cmd,"timeout":10}]}));
-    if settings.exists() {
-        std::fs::copy(&settings, settings.with_extension("json.bak-qmemory"))?;
-    }
-    std::fs::create_dir_all(settings.parent().unwrap())?;
-    std::fs::write(&settings, serde_json::to_string_pretty(&v)? + "\n")?;
-    println!(
-        "✓ hook SessionStart instalado (cópia do arquivo anterior em settings.json.bak-qmemory)"
-    );
-    Ok(())
+    entries.push(json!({"hooks":[{"type":"command","command":command,"timeout":10}]}));
+    Ok(true)
 }
 
 /// Codex: servidor MCP em `~/.codex/config.toml`.

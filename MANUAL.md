@@ -214,7 +214,7 @@ Tudo passa pelo porteiro com a fonte `import` (confiança 0,5). A origem fica no
 
 ```sh
 qmemory install claude           # mostra o que faria
-qmemory install claude --apply   # MCP no Claude Code + hook SessionStart com o contexto
+qmemory install claude --apply   # MCP no Claude Code + hooks SessionStart e SessionEnd
 qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
 ```
 
@@ -222,6 +222,28 @@ Com o hook, toda sessão do Claude Code começa com o bloco do `qmemory context`
 `settings.json` da pasta do Claude Code: `$CLAUDE_CONFIG_DIR` quando definido (quem usa mais de
 uma conta roda o `install` uma vez com cada valor), senão `~/.claude`. Qualquer outro
 cliente MCP usa o comando `qmemory mcp` (stdio).
+
+### Resumo de fim de sessão
+
+O hook `SessionEnd` roda `qmemory session-end --hook` quando a sessão do Claude Code acaba. Sem
+LLM, ele lê o transcript e monta um resumo: o pedido inicial, os arquivos alterados (Edit, Write)
+e os comandos que mudaram alguma coisa (os que só leem, como `cat`, `grep` e `git status`, ficam
+de fora). Sessão sem arquivo alterado e com menos de 3 comandos não gera nada.
+
+O resumo **não vira memória sozinho**: fica numa fila de sugestões, e a próxima sessão avisa o
+agente que há resumos esperando, para ele perguntar se vale guardar.
+
+```sh
+qmemory pending                  # lista as sugestões
+qmemory pending show 01M9HJKF    # mostra uma inteira
+qmemory pending accept 01M9HJKF  # grava como episodic na loja do projeto da sessão
+qmemory pending accept --all --title "Migração para pnpm"
+qmemory pending reject --all     # descarta (vai para ~/.qmemory/pending/.rejected/)
+```
+
+Para gravar direto, sem fila: `[session] auto_accept = true` na config. Uma sessão gera no máximo
+uma sugestão (terminar de novo a mesma sessão troca a anterior). Também dá para rodar à mão:
+`qmemory session-end --transcript ~/.claude/projects/<pasta>/<sessão>.jsonl`.
 
 Ferramentas que o agente ganha:
 
@@ -329,6 +351,10 @@ stale_below = 0.35        # abaixo disso, ⚠ conferir
 [maintenance]
 archive_below = 0.1
 archive_idle_days = 90
+
+[session]
+auto_accept = false       # true: o resumo de fim de sessão vira memória sem perguntar
+min_files = 1             # menos arquivos alterados que isto (e < 3 comandos): sem resumo
 ```
 
 Variáveis de ambiente: `QMEMORY_HOME` troca a pasta principal; `QMEMORY_AGENT` define o nome do
@@ -376,6 +402,8 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `vault add NOME PASTA [--pasta NOME=tipo] [--all] [-c N]` | Liga um cofre do Obsidian, só leitura |
 | `vault list` · `vault remove NOME` | Lista ou desliga os cofres |
 | `maintain [--dry-run]` | Validade, decaimento, substituídas e duplicadas |
+| `session-end [--transcript ARQ] [--hook]` | Resumo de fim de sessão do Claude Code, como sugestão |
+| `pending [list\|show ID\|accept ID\|reject ID]` | Sugestões esperando aceite (`--all` no accept e no reject) |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
 | `install claude\|codex [--apply]` | Liga aos agentes |
