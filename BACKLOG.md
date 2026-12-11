@@ -17,7 +17,7 @@
 
 ## Próximos (nesta ordem)
 
-- [ ] Cofre do Obsidian como loja só de leitura: entra na busca sem ser copiado e sem decaimento
+- [x] Cofre do Obsidian como loja só de leitura: entra na busca sem ser copiado e sem decaimento (`qmemory vault`, 11/12/2026)
 - [ ] Hook de fim de sessão no Claude Code que sugere um resumo episódico (sem LLM: arquivos tocados, comandos)
 - [ ] Busca semântica opcional com embeddings locais (desligada por padrão)
 - [ ] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição

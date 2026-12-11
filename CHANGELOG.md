@@ -2,6 +2,9 @@
 
 ## Ainda sem versão
 
+- `qmemory vault add|list|remove`: cofre do Obsidian como loja só de leitura (`vault:<nome>`).
+  As notas entram na busca sem cópia, com confiança fixa, sem decaimento e fora da manutenção;
+  o índice relê só as notas que mudaram. Índice no esquema 2 (refeito sozinho).
 - `qmemory import claude-md|claude-memory|obsidian`: traz CLAUDE.md e AGENTS.md (uma memória por
   seção), as memórias do Claude Code e um cofre do Obsidian (seletivo por pasta). Reimportar
   atualiza em vez de duplicar, pelo campo novo `imported_from` no frontmatter.

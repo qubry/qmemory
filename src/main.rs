@@ -143,6 +143,11 @@ enum Cmd {
         #[command(subcommand)]
         from: ImportFrom,
     },
+    /// Cofres do Obsidian lidos no lugar (só leitura, sem cópia e sem decaimento).
+    Vault {
+        #[command(subcommand)]
+        action: VaultCmd,
+    },
     /// Servidor MCP por stdio, para Claude Code, Codex, QStudio, QAgents e outros.
     Mcp,
     /// Liga o qmemory a um agente.
@@ -207,6 +212,32 @@ enum ImportFrom {
         #[command(flatten)]
         opts: ImportOpts,
     },
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// Liga um cofre: as notas entram na busca como loja vault:<nome>, sem ser copiadas.
+    /// Mesmas regras do import obsidian: Skills → procedural, MOCs e Projetos → semantic,
+    /// DailyLog → episodic.
+    Add {
+        name: String,
+        path: PathBuf,
+        /// Regra extra por pasta, ex.: --pasta DailyNotes=episodic (pode repetir).
+        #[arg(long = "pasta", value_name = "PASTA=TIPO")]
+        folders: Vec<String>,
+        /// Inclui também as notas fora das pastas conhecidas, como semantic.
+        #[arg(long)]
+        all: bool,
+        /// Confiança fixa das notas (0 a 1, padrão 0.7).
+        #[arg(short, long)]
+        confidence: Option<f64>,
+    },
+    /// Lista os cofres ligados.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Desliga um cofre (as notas continuam onde estão; só saem da busca).
+    #[command(visible_alias = "rm")]
+    Remove { name: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -390,8 +421,15 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", e.memory.render());
             println!(
                 "\nconfiança efetiva hoje: {:.2}",
-                e.memory.effective_confidence(chrono::Utc::now())
+                eng.confidence_of(&e, chrono::Utc::now())
             );
+            if eng
+                .stores
+                .iter()
+                .any(|s| s.read_only() && s.key() == e.root)
+            {
+                println!("nota de cofre do Obsidian: só leitura, edite no Obsidian");
+            }
             Ok(())
         }
         Cmd::List {
@@ -470,11 +508,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Sync { push } => {
             let eng = Engine::open(&cwd)?;
             let mut any = false;
-            for s in eng
-                .stores
-                .iter()
-                .filter(|s| s.scope != store::Scope::User && s.exists())
-            {
+            for s in eng.stores.iter().filter(|s| {
+                !matches!(s.scope, store::Scope::User | store::Scope::Vault) && s.exists()
+            }) {
                 any = true;
                 match integrate::sync_store(s, &eng.author, push) {
                     Ok(r) => println!("✓ {}: {r}", s.name),
@@ -524,6 +560,7 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Import { from } => cmd_import(&cwd, from),
+        Cmd::Vault { action } => cmd_vault(&cwd, action),
         Cmd::Reindex => {
             let mut eng = Engine::open(&cwd)?;
             let n = eng.reindex()?;
@@ -616,6 +653,102 @@ fn cmd_import(cwd: &std::path::Path, from: ImportFrom) -> Result<()> {
     Ok(())
 }
 
+fn cmd_vault(cwd: &std::path::Path, action: VaultCmd) -> Result<()> {
+    let home = config::home()?;
+    let mut cfg = config::Config::load(&home)?;
+    match action {
+        VaultCmd::Add {
+            name,
+            path,
+            folders,
+            all,
+            confidence,
+        } => {
+            if name.is_empty() || name.contains(char::is_whitespace) || name.contains(':') {
+                bail!("nome de cofre inválido: {name}");
+            }
+            for f in &folders {
+                import::parse_folder_rule(f)?;
+            }
+            let path = config::expand(&path);
+            let path = if path.is_absolute() {
+                path
+            } else {
+                cwd.join(path)
+            };
+            if !path.is_dir() {
+                bail!("{} não é uma pasta", path.display());
+            }
+            let path = path.canonicalize()?;
+            if let Some(c) = confidence
+                && !(0.0..=1.0).contains(&c)
+            {
+                bail!("a confiança vai de 0 a 1");
+            }
+            cfg.vaults.retain(|v| v.name != name);
+            cfg.vaults.push(config::VaultCfg {
+                name: name.clone(),
+                path: path.clone(),
+                folders,
+                all,
+                confidence: confidence.unwrap_or(0.7),
+            });
+            cfg.save(&home)?;
+            // Abre o motor para indexar já e contar as notas.
+            let eng = Engine::open(cwd)?;
+            let n = eng
+                .list(&[], Some(&format!("vault:{name}")), usize::MAX)?
+                .len();
+            println!(
+                "✓ cofre {name} ligado: {} ({n} memória(s) na busca, só leitura)",
+                path.display()
+            );
+            if n == 0 && !all {
+                println!(
+                    "  nenhuma nota nas pastas conhecidas (Skills, MOCs, Projetos, DailyLog): use --pasta NOME=tipo ou --all"
+                );
+            }
+            Ok(())
+        }
+        VaultCmd::List => {
+            if cfg.vaults.is_empty() {
+                println!("Nenhum cofre ligado. Use: qmemory vault add <nome> <pasta>");
+                return Ok(());
+            }
+            let eng = Engine::open(cwd)?;
+            for v in &cfg.vaults {
+                let store = format!("vault:{}", v.name);
+                let n = eng
+                    .list(&[], Some(&store), usize::MAX)
+                    .map(|l| l.len())
+                    .unwrap_or(0);
+                let extra = if v.folders.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · pastas: {}", v.folders.join(", "))
+                };
+                println!(
+                    "{store:<20} {n:>5} memória(s)  confiança {:.2}{}{extra}\n  {}",
+                    v.confidence,
+                    if v.all { " · --all" } else { "" },
+                    v.path.display()
+                );
+            }
+            Ok(())
+        }
+        VaultCmd::Remove { name } => {
+            let before = cfg.vaults.len();
+            cfg.vaults.retain(|v| v.name != name);
+            if cfg.vaults.len() == before {
+                bail!("nenhum cofre chamado {name}");
+            }
+            cfg.save(&home)?;
+            println!("✓ cofre {name} desligado (as notas continuam no Obsidian)");
+            Ok(())
+        }
+    }
+}
+
 fn cmd_init(
     cwd: &std::path::Path,
     project: bool,
@@ -636,6 +769,7 @@ fn cmd_init(
             name: "project".into(),
             scope: store::Scope::Project,
             root,
+            vault: None,
         };
         s.init()?;
         println!(
@@ -657,6 +791,7 @@ fn cmd_init(
             name: format!("team:{name}"),
             scope: store::Scope::Team,
             root: path.clone(),
+            vault: None,
         };
         s.init()?;
         cfg.teams.retain(|t| t.name != name);

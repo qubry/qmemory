@@ -13,6 +13,9 @@ pub struct Config {
     pub maintenance: Maintenance,
     #[serde(rename = "team", skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamCfg>,
+    /// Cofres do Obsidian lidos no lugar, sem cópia (`qmemory vault add`).
+    #[serde(rename = "vault", skip_serializing_if = "Vec::is_empty")]
+    pub vaults: Vec<VaultCfg>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -28,6 +31,27 @@ pub struct UserCfg {
 pub struct TeamCfg {
     pub name: String,
     pub path: PathBuf,
+}
+
+/// Cofre do Obsidian como loja só de leitura: as notas entram na busca sem ser copiadas,
+/// sem decaimento e sem passar pela manutenção. Editar é no próprio Obsidian.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VaultCfg {
+    pub name: String,
+    pub path: PathBuf,
+    /// Regras extras por pasta, como no `import obsidian`: `"DailyNotes=episodic"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// Inclui as notas fora das pastas conhecidas, como semantic.
+    #[serde(default)]
+    pub all: bool,
+    /// Confiança fixa das notas do cofre (não decai). Padrão 0,7.
+    #[serde(default = "default_vault_confidence")]
+    pub confidence: f64,
+}
+
+fn default_vault_confidence() -> f64 {
+    0.7
 }
 
 /// Política de escrita (o porteiro).

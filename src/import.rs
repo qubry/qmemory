@@ -549,94 +549,115 @@ pub fn obsidian(
         bail!("{} não é uma pasta", vault.display());
     }
     let vault = vault.canonicalize()?;
+    let mut items = Vec::new();
+    for path in obsidian_files(&vault) {
+        items.extend(obsidian_note(&vault, &path, rules, all, max_chars));
+    }
+    Ok(items)
+}
+
+/// Os `.md` de um cofre (sem pastas ocultas como `.obsidian` e `.trash`), em ordem.
+pub fn obsidian_files(vault: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    walk_md(vault, &mut files);
+    files.sort();
+    files
+}
+
+/// Tipo de uma nota pela pasta (a mais funda com regra decide; regras do usuário vencem as
+/// padrão) ou pelo nome ("MOC"). `None` quando a nota fica de fora.
+fn obsidian_kind(rel: &Path, rules: &[(String, Kind)], all: bool) -> Option<Kind> {
+    let folders: Vec<String> = rel
+        .parent()
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    for f in folders.iter().rev() {
+        let folded = util::fold(f);
+        if let Some((_, k)) = rules.iter().find(|(n, _)| *n == folded) {
+            return Some(*k);
+        }
+        if let Some(k) = default_folder_kind(f) {
+            return Some(k);
+        }
+    }
+    let stem = rel
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if util::words(&stem).iter().any(|w| w == "moc") {
+        return Some(Kind::Semantic);
+    }
+    all.then_some(Kind::Semantic)
+}
+
+/// Uma nota do cofre vira zero (fora das regras ou vazia), um ou mais itens (nota grande é
+/// cortada em partes). A origem é `obsidian:<cofre>/<caminho relativo>`.
+pub fn obsidian_note(
+    vault: &Path,
+    path: &Path,
+    rules: &[(String, Kind)],
+    all: bool,
+    max_chars: usize,
+) -> Vec<Item> {
     let vault_name = vault
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())
         .unwrap_or_else(|| "cofre".into());
-    let mut files = Vec::new();
-    walk_md(&vault, &mut files);
-    files.sort();
+    let rel = path.strip_prefix(vault).unwrap_or(path).to_path_buf();
+    let Some(kind) = obsidian_kind(&rel, rules, all) else {
+        return vec![];
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return vec![];
+    };
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (fm, body) = split_frontmatter(&text);
+    let mut tags = frontmatter_tags(fm.as_ref());
+    tags.extend(inline_tags(body));
+    tags.push("obsidian".into());
+    let mut seen = HashSet::new();
+    tags.retain(|t| seen.insert(t.clone()));
 
-    let mut items = Vec::new();
-    for path in files {
-        let rel = path.strip_prefix(&vault).unwrap_or(&path).to_path_buf();
-        let folders: Vec<String> = rel
-            .parent()
-            .map(|p| {
-                p.components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        // A pasta mais funda com regra decide; regras do usuário vencem as padrão.
-        let mut kind = None;
-        for f in folders.iter().rev() {
-            let folded = util::fold(f);
-            if let Some((_, k)) = rules.iter().find(|(n, _)| *n == folded) {
-                kind = Some(*k);
-                break;
-            }
-            if let Some(k) = default_folder_kind(f) {
-                kind = Some(k);
-                break;
-            }
-        }
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if kind.is_none() && util::words(&stem).iter().any(|w| w == "moc") {
-            kind = Some(Kind::Semantic);
-        }
-        let kind = match (kind, all) {
-            (Some(k), _) => k,
-            (None, true) => Kind::Semantic,
-            (None, false) => continue,
-        };
-
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let (fm, body) = split_frontmatter(&text);
-        let mut tags = frontmatter_tags(fm.as_ref());
-        tags.extend(inline_tags(body));
-        tags.push("obsidian".into());
-        let mut seen = HashSet::new();
-        tags.retain(|t| seen.insert(t.clone()));
-
-        // Um "# Título" na primeira linha vira o título da memória.
-        let body = body.trim();
-        let (title, body) = match body.lines().next().and_then(|l| heading_re().captures(l)) {
-            Some(c) if c[1].len() == 1 => (
-                c[2].trim().to_string(),
-                body[body.find('\n').unwrap_or(body.len())..].trim(),
-            ),
-            _ => (stem.clone(), body),
-        };
-        let body = obsidian_links(body);
-        if body.trim().is_empty() {
-            continue;
-        }
-        let importance = match kind {
-            Kind::Procedural => 0.6,
-            Kind::Episodic => 0.4,
-            _ => 0.5,
-        };
-        push_chunked(
-            &mut items,
-            Item {
-                origin: format!("obsidian:{vault_name}/{}", rel.to_string_lossy()),
-                title: truncate_title(&title),
-                body,
-                kind,
-                tags,
-                importance,
-            },
-            max_chars,
-        );
+    // Um "# Título" na primeira linha vira o título da memória.
+    let body = body.trim();
+    let (title, body) = match body.lines().next().and_then(|l| heading_re().captures(l)) {
+        Some(c) if c[1].len() == 1 => (
+            c[2].trim().to_string(),
+            body[body.find('\n').unwrap_or(body.len())..].trim(),
+        ),
+        _ => (stem, body),
+    };
+    let body = obsidian_links(body);
+    if body.trim().is_empty() {
+        return vec![];
     }
+    let importance = match kind {
+        Kind::Procedural => 0.6,
+        Kind::Episodic => 0.4,
+        _ => 0.5,
+    };
+    let mut items = Vec::new();
+    push_chunked(
+        &mut items,
+        Item {
+            origin: format!("obsidian:{vault_name}/{}", rel.to_string_lossy()),
+            title: truncate_title(&title),
+            body,
+            kind,
+            tags,
+            importance,
+        },
+        max_chars,
+    );
     unique_origins(&mut items);
-    Ok(items)
+    items
 }
 
 fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) {

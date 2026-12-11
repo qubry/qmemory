@@ -630,3 +630,88 @@ fn install_claude_respects_config_dir() {
     let settings = std::fs::read_to_string(cfg.join("settings.json")).unwrap();
     assert!(settings.contains("context --hook"), "{settings}");
 }
+
+#[test]
+fn obsidian_vault_is_read_only_and_does_not_decay() {
+    let e = Env::new();
+    let vault = e.proj.parent().unwrap().join("Cofre");
+    for d in ["Skills", "DailyLog", "Rascunhos", ".obsidian"] {
+        std::fs::create_dir_all(vault.join(d)).unwrap();
+    }
+    std::fs::write(
+        vault.join("Skills/Deploy.md"),
+        "# Como publicar o site\n\nRodar make deploy e conferir o /health depois. #deploy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.join("DailyLog/2026-12-01.md"),
+        "Reunião sobre o deploy do site com o time de plataforma.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        vault.join("Rascunhos/Ideia.md"),
+        "Ideia solta sobre deploy que não deve entrar.\n",
+    )
+    .unwrap();
+
+    let out = e.ok(&["vault", "add", "notas", vault.to_str().unwrap()]);
+    assert!(out.contains("2 memória(s)"), "{out}");
+    assert!(e.ok(&["vault", "list"]).contains("vault:notas"));
+
+    // Entra na busca, sem copiar nada para as lojas.
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "deploy", "--json"])).unwrap();
+    let hits = hits.as_array().unwrap();
+    let vault_hits: Vec<_> = hits
+        .iter()
+        .filter(|h| h["store"] == "vault:notas")
+        .collect();
+    assert_eq!(vault_hits.len(), 2, "{hits:?}");
+    let skill = vault_hits
+        .iter()
+        .find(|h| h["title"] == "Como publicar o site")
+        .expect("nota de Skills");
+    assert_eq!(skill["type"], "procedural");
+    assert!((skill["confidence"].as_f64().unwrap() - 0.7).abs() < 0.11);
+    assert!(e.md_files(&e.proj.join(".qmemory")).is_empty());
+    assert!(
+        !hits
+            .iter()
+            .any(|h| h["title"].as_str().unwrap_or("").contains("Ideia"))
+    );
+
+    // Só leitura: feedback e esquecer recusam, e a nota continua no lugar.
+    let id = skill["id"].as_str().unwrap();
+    let out = e.run(&["forget", id]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("só leitura"));
+    assert!(!e.run(&["feedback", id, "reject"]).status.success());
+    assert!(
+        !e.run(&["remember", "algo novo no cofre", "-s", "vault"])
+            .status
+            .success()
+    );
+    assert!(vault.join("Skills/Deploy.md").exists());
+
+    // Id estável: editar a nota atualiza a memória sem trocar o id.
+    std::fs::write(
+        vault.join("Skills/Deploy.md"),
+        "# Como publicar o site\n\nRodar make deploy-prod e conferir o /health. #deploy\n",
+    )
+    .unwrap();
+    let shown = e.ok(&["show", id]);
+    assert!(shown.contains("deploy-prod"), "{shown}");
+    assert!(shown.contains("só leitura"));
+
+    // A manutenção não mexe no cofre.
+    let m: serde_json::Value =
+        serde_json::from_str(&e.ok(&["maintain", "--dry-run", "--json"])).unwrap();
+    assert!(m.as_array().unwrap().is_empty(), "{m}");
+
+    // Desligar tira da busca; as notas continuam lá.
+    e.ok(&["vault", "remove", "notas"]);
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "deploy", "--json"])).unwrap();
+    assert!(hits.as_array().unwrap().is_empty());
+    assert!(vault.join("DailyLog/2026-12-01.md").exists());
+}

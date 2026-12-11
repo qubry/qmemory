@@ -181,6 +181,29 @@ Vai para a loja pessoal por padrão. Pastas ocultas (`.obsidian`, `.trash`) são
 são mantidas. Um `# Título` na primeira linha vira o título. Notas com mais de ~7.800 caracteres
 viram partes (`(parte 1/2)`).
 
+### Obsidian sem copiar: o cofre como loja só de leitura
+
+Em vez de importar, dá para ligar o cofre: as notas entram na busca e no `context` como a loja
+`vault:<nome>`, lidas no lugar a cada comando, sem cópia.
+
+```sh
+qmemory vault add pessoal ~/Documents/MeuCofre
+qmemory vault add pessoal ~/Documents/MeuCofre --pasta DailyNotes=episodic --all -c 0.8
+qmemory vault list
+qmemory vault remove pessoal      # só tira da busca; as notas ficam no Obsidian
+```
+
+- **Mesmas regras de pasta** do `import obsidian` (tabela acima), com `--pasta` e `--all`.
+- **Só leitura:** `remember`, `feedback` e `forget` recusam as notas do cofre; edite no Obsidian e
+  o qmemory relê sozinho (só as notas que mudaram).
+- **Sem decaimento e fora da manutenção:** a confiança é fixa (padrão 0,7; `-c` troca) e o
+  `maintain` não arquiva nem junta notas do cofre. A recência vem da data da nota.
+- **Ids estáveis:** cada nota (ou parte de nota grande) tem um id que começa com `V` e não muda
+  entre leituras, então dá para usar no `show`.
+
+Quando usar cada um: `vault` para consultar o cofre como ele está; `import obsidian` quando a nota
+deve virar memória de verdade, que decai, recebe conferência e pode ir para o git do projeto.
+
 ### O que acontece por dentro
 
 Tudo passa pelo porteiro com a fonte `import` (confiança 0,5). A origem fica no campo
@@ -350,6 +373,8 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `import claude-md [ARQUIVOS] [-t tipo]` (`agents-md`) | CLAUDE.md e AGENTS.md por seção |
 | `import claude-memory [PASTA]` | Memórias do Claude Code |
 | `import obsidian COFRE [--pasta NOME=tipo] [--all]` | Cofre do Obsidian, seletivo |
+| `vault add NOME PASTA [--pasta NOME=tipo] [--all] [-c N]` | Liga um cofre do Obsidian, só leitura |
+| `vault list` · `vault remove NOME` | Lista ou desliga os cofres |
 | `maintain [--dry-run]` | Validade, decaimento, substituídas e duplicadas |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |

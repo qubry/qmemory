@@ -163,6 +163,27 @@ impl Engine {
             .ok_or_else(|| anyhow::anyhow!("loja não encontrada para {}", e.path.display()))
     }
 
+    /// Loja de uma memória que vai ser alterada: recusa os cofres (só leitura).
+    fn writable_store_of(&self, e: &Entry) -> Result<&Store> {
+        let st = self.store_of(e)?;
+        st.ensure_writable()?;
+        Ok(st)
+    }
+
+    /// A memória mora num cofre? (não decai e não passa pela manutenção)
+    fn in_vault(&self, root: &str) -> bool {
+        self.stores.iter().any(|s| s.read_only() && s.key() == root)
+    }
+
+    /// Confiança efetiva: num cofre é a fixa da config; no resto, decai com a meia-vida.
+    pub fn confidence_of(&self, e: &Entry, now: DateTime<Utc>) -> f64 {
+        if self.in_vault(&e.root) {
+            e.memory.meta.confidence
+        } else {
+            e.memory.effective_confidence(now)
+        }
+    }
+
     // ---------------------------------------------------------------- escrita
 
     pub fn remember(&mut self, w: Write) -> Result<Outcome> {
@@ -171,6 +192,7 @@ impl Engine {
             Some(name) => store::select(&self.stores, name)?.clone(),
             None => store::default_write(&self.stores).clone(),
         };
+        target.ensure_writable()?;
         if !target.exists() {
             if target.scope == Scope::User {
                 target.init()?;
@@ -278,7 +300,7 @@ impl Engine {
             let e = self.resolve(old)?;
             let mut om = e.memory.clone();
             om.meta.superseded_by = Some(id.clone());
-            let st = self.store_of(&e)?.clone();
+            let st = self.writable_store_of(&e)?.clone();
             st.write(&om, Some(&e.path))?;
             self.index.sync(std::slice::from_ref(&st))?;
             supersedes.push(om.meta.id);
@@ -328,6 +350,7 @@ impl Engine {
             Some(name) => store::select(&self.stores, name)?.clone(),
             None => store::default_write(&self.stores).clone(),
         };
+        target.ensure_writable()?;
         if !target.exists() {
             if target.scope == Scope::User && !dry_run {
                 target.init()?;
@@ -486,7 +509,7 @@ impl Engine {
             let access = self.index.access(&m.meta.id)?;
             // Uso conta: memória consultada com frequência ganha um pouco de confiança.
             let boost = (0.03 * (1.0 + access.count as f64).ln()).min(0.1);
-            let conf = (m.effective_confidence(now) + boost).min(1.0);
+            let conf = (self.confidence_of(&e, now) + boost).min(1.0);
             let trust = conf * m.meta.source.rank();
             let age_days = (now - m.meta.updated).num_seconds().max(0) as f64 / 86_400.0;
             let recency = 0.5f64.powf(age_days / 30.0);
@@ -589,7 +612,7 @@ impl Engine {
 
     pub fn feedback(&mut self, id: &str, verdict: Verdict) -> Result<(Memory, bool)> {
         let e = self.resolve(id)?;
-        let st = self.store_of(&e)?.clone();
+        let st = self.writable_store_of(&e)?.clone();
         let mut m = e.memory.clone();
         let now = Utc::now();
         let mut archived = false;
@@ -615,7 +638,7 @@ impl Engine {
 
     pub fn forget(&mut self, id: &str) -> Result<(Memory, PathBuf)> {
         let e = self.resolve(id)?;
-        let st = self.store_of(&e)?.clone();
+        let st = self.writable_store_of(&e)?.clone();
         let dest = st.archive(&e.path)?;
         self.index.sync(std::slice::from_ref(&st))?;
         Ok((e.memory, dest))
@@ -634,6 +657,8 @@ impl Engine {
             .search("", &self.roots(None)?, &[], 1_000_000)?
             .into_iter()
             .map(|(e, _)| e)
+            // Cofres são só leitura: nada de validade, decaimento ou junção.
+            .filter(|e| !self.in_vault(&e.root))
             .collect();
 
         for e in &all {

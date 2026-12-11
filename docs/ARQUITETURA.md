@@ -29,7 +29,7 @@
 | Arquivo | Responsabilidade |
 |---|---|
 | `src/memory.rs` | Tipos (`Kind`), proveniência (`Source`), frontmatter, confiança efetiva |
-| `src/store.rs` | Lojas `user`, `project` e `team:<nome>`; gravação atômica; arquivamento |
+| `src/store.rs` | Lojas `user`, `project`, `team:<nome>` e `vault:<nome>`; gravação atômica; arquivamento |
 | `src/index.rs` | SQLite: tabela `files`, FTS5 `fts` (unicode61, sem acentos), uso em `access` |
 | `src/policy.rs` | Porteiro: ocultação de segredos e portão de importância/confiança/tamanho |
 | `src/engine.rs` | Escrita com junção, busca com nota, contexto com orçamento, feedback, manutenção |
@@ -37,6 +37,14 @@
 | `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
 | `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
 | `src/config.rs` | `~/.qmemory/config.toml` |
+
+## Cofres do Obsidian (só leitura)
+
+`[[vault]]` na config liga um cofre como loja `vault:<nome>`. O índice lê as notas no lugar com
+as regras de pasta do `import obsidian`; uma nota grande vira várias linhas (chave
+`nota.md#origem`, coluna `file` com a nota). O id é estável (`V` + hash FNV-1a da loja e da
+origem). A confiança é fixa (`confidence`, padrão 0,7), sem decaimento; `maintain` ignora os
+cofres e toda escrita (`remember`, `feedback`, `forget`, `import`) recusa a loja.
 
 ## Escrita
 
@@ -106,6 +114,13 @@ superseded_keep_days = 30
 [[team]]
 name = "plataforma"
 path = "~/memoria-plataforma"
+
+[[vault]]
+name = "pessoal"
+path = "~/Documents/MeuCofre"
+folders = ["DailyNotes=episodic"]
+all = false
+confidence = 0.7
 ```
 
 `QMEMORY_HOME` troca a pasta principal; `QMEMORY_AGENT` define o agente nas escritas pela CLI.

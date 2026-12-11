@@ -17,6 +17,18 @@ pub enum Scope {
     User,
     Project,
     Team,
+    /// Cofre do Obsidian, só leitura.
+    Vault,
+}
+
+/// Como ler um cofre: regras de pasta e confiança fixa.
+#[derive(Clone, Debug)]
+pub struct VaultOpts {
+    pub rules: Vec<(String, Kind)>,
+    pub all: bool,
+    pub confidence: f64,
+    /// Nota maior que isto é cortada em partes (o `max_chars` da política).
+    pub max_chars: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +37,8 @@ pub struct Store {
     pub name: String,
     pub scope: Scope,
     pub root: PathBuf,
+    /// Só nos cofres (`Scope::Vault`).
+    pub vault: Option<VaultOpts>,
 }
 
 const GITIGNORE: &str = "# qmemory: memória de trabalho é local e de curta duração\nworking/\n";
@@ -44,6 +58,22 @@ impl Store {
         self.root.is_dir()
     }
 
+    /// Cofres são só leitura: o qmemory nunca escreve neles.
+    pub fn read_only(&self) -> bool {
+        self.scope == Scope::Vault
+    }
+
+    /// Falha com uma explicação se a loja for só leitura.
+    pub fn ensure_writable(&self) -> Result<()> {
+        if self.read_only() {
+            bail!(
+                "{} é um cofre do Obsidian, só leitura: edite a nota no Obsidian (ou copie com qmemory import obsidian)",
+                self.name
+            );
+        }
+        Ok(())
+    }
+
     /// Cria as pastas, o `.gitignore` e o README da loja.
     pub fn init(&self) -> Result<()> {
         for k in Kind::ALL {
@@ -61,8 +91,11 @@ impl Store {
         Ok(())
     }
 
-    /// Todos os arquivos de memória ativos (fora de `.archive`).
+    /// Todos os arquivos de memória ativos (fora de `.archive`). Num cofre, todas as notas.
     pub fn files(&self) -> Vec<PathBuf> {
+        if self.read_only() {
+            return crate::import::obsidian_files(&self.root);
+        }
         let mut out = Vec::new();
         for k in Kind::ALL {
             let Ok(rd) = std::fs::read_dir(self.root.join(k.as_str())) else {
@@ -146,6 +179,7 @@ pub fn user_store(home: &Path) -> Store {
         name: "user".into(),
         scope: Scope::User,
         root: home.join("memories"),
+        vault: None,
     }
 }
 
@@ -157,6 +191,7 @@ pub fn discover(cfg: &Config, home: &Path, cwd: &Path) -> Vec<Store> {
             name: "project".into(),
             scope: Scope::Project,
             root: p,
+            vault: None,
         });
     }
     for t in &cfg.teams {
@@ -164,6 +199,32 @@ pub fn discover(cfg: &Config, home: &Path, cwd: &Path) -> Vec<Store> {
             name: format!("team:{}", t.name),
             scope: Scope::Team,
             root: config::expand(&t.path),
+            vault: None,
+        });
+    }
+    for c in &cfg.vaults {
+        let root = config::expand(&c.path);
+        let rules = c
+            .folders
+            .iter()
+            .filter_map(|f| match crate::import::parse_folder_rule(f) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("qmemory: aviso: cofre {}: {e:#}", c.name);
+                    None
+                }
+            })
+            .collect();
+        v.push(Store {
+            name: format!("vault:{}", c.name),
+            scope: Scope::Vault,
+            root: root.canonicalize().unwrap_or(root),
+            vault: Some(VaultOpts {
+                rules,
+                all: c.all,
+                confidence: c.confidence.clamp(0.0, 1.0),
+                max_chars: cfg.policy.max_chars,
+            }),
         });
     }
     v
@@ -179,12 +240,20 @@ pub fn select<'a>(stores: &'a [Store], name: &str) -> Result<&'a Store> {
             _ => bail!("há mais de um time; use team:<nome>"),
         };
     }
+    if name == "vault" {
+        let vaults: Vec<_> = stores.iter().filter(|s| s.scope == Scope::Vault).collect();
+        return match vaults.len() {
+            0 => bail!("nenhum cofre configurado (use: qmemory vault add <nome> <pasta>)"),
+            1 => Ok(vaults[0]),
+            _ => bail!("há mais de um cofre; use vault:<nome>"),
+        };
+    }
     if let Some(s) = stores.iter().find(|s| s.name == name) {
         return Ok(s);
     }
     match name {
         "project" => bail!("nenhum projeto com .qmemory aqui (use: qmemory init --project)"),
-        _ => bail!("loja desconhecida: {name} (use user, project ou team:<nome>)"),
+        _ => bail!("loja desconhecida: {name} (use user, project, team:<nome> ou vault:<nome>)"),
     }
 }
 
