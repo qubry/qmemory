@@ -37,6 +37,7 @@
 | `src/import.rs` | Leitura das fontes de `qmemory import` (CLAUDE.md/AGENTS.md, Claude Code, Obsidian) |
 | `src/session.rs` | Resumo de fim de sessão (transcript do Claude Code) e fila `pending/` |
 | `src/embed.rs` | Busca semântica opcional: cliente do Ollama (só local), vetores, cosseno |
+| `src/server.rs` e `src/ui/index.html` | Painel local (`qmemory ui`): API JSON e página |
 | `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
 | `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
 | `src/config.rs` | `~/.qmemory/config.toml` |
@@ -96,6 +97,17 @@ por sessão. `pending accept` grava com `remember`: tipo `episodic`, fonte `tool
   máquina é recusado sem `allow_remote`. Prefixos de consulta e documento conhecidos para
   `embeddinggemma` e `nomic-embed-text`.
 - Abaixo de 0,35 de confiança efetiva, a memória vem com `stale: true` / ⚠.
+
+## Painel (`qmemory ui`)
+
+Servidor HTTP (`tiny_http`) só em `127.0.0.1`. A página não tem dados; a API (`/api/info`,
+`/api/memories[?q=&type=&scope=]`, `GET|PUT /api/memories/:id`, `POST /api/memories`,
+`/api/memories/:id/feedback|forget`, `/api/relate`, `/api/conflicts`, `/api/context`,
+`/api/pending[/:id/accept|reject]`) exige `Authorization: Bearer <token>` e `Host` de
+`127.0.0.1`/`localhost` (contra DNS rebinding). Cada chamada reabre o motor na pasta do
+parâmetro `cwd`, então um servidor atende qualquer projeto. `~/.qmemory/ui.json` (0600) guarda
+porta, token e processo; um novo `qmemory ui` confere se aquele painel responde e o reaproveita.
+Edição pelo painel (`Engine::edit`) vira fonte `user` com confiança ≥ 0,9.
 
 ## Manutenção (`qmemory maintain`)
 

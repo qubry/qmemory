@@ -986,3 +986,263 @@ fn relations_and_contradictions() {
             .success()
     );
 }
+
+/// Requisição HTTP crua (sem cliente nos testes): devolve (status, corpo).
+fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    host: &str,
+    token: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> (u16, String) {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status: u16 = out[9..12].parse().unwrap();
+    let body = out
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    (status, body)
+}
+
+#[test]
+fn ui_panel_api_is_local_and_token_protected() {
+    use std::io::{BufRead, BufReader};
+    let e = Env::new();
+    let first = e.remember(&[
+        "O deploy roda com make deploy e confere o /health",
+        "-t",
+        "procedural",
+    ]);
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let mut child = e
+        .cmd(&["ui", "--no-open", "--token", "segredo-de-teste"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("http://127.0.0.1:"), "{line}");
+    assert!(line.contains("#t=segredo-de-teste&cwd=/"), "{line}");
+    let port: u16 = line["http://127.0.0.1:".len()..]
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let host = format!("127.0.0.1:{port}");
+    let t = Some("segredo-de-teste");
+    let j = |s: &str| -> serde_json::Value { serde_json::from_str(s).unwrap() };
+
+    // A página abre sem token (não tem dados); a API não.
+    let (st, page) = http(port, "GET", "/", &host, None, None);
+    assert_eq!(st, 200);
+    assert!(page.contains("qmemory"));
+    assert_eq!(http(port, "GET", "/api/info", &host, None, None).0, 401);
+    assert_eq!(
+        http(port, "GET", "/api/info", &host, Some("errado"), None).0,
+        401
+    );
+    // Host de fora (DNS rebinding) é recusado mesmo com token.
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            "/api/info",
+            &format!("evil.com:{port}"),
+            t,
+            None
+        )
+        .0,
+        403
+    );
+
+    let (st, info) = http(port, "GET", "/api/info", &host, t, None);
+    assert_eq!(st, 200, "{info}");
+    assert!(
+        j(&info)["stores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "project")
+    );
+
+    // Gravar, buscar, editar (vira revisão humana), confirmar e ligar.
+    let (st, created) = http(
+        port,
+        "POST",
+        "/api/memories",
+        &host,
+        t,
+        Some(&serde_json::json!({
+            "text": "Rollback automático quando o /health falha", "type": "procedural", "scope": "project"
+        })),
+    );
+    assert_eq!(st, 200, "{created}");
+    let id = j(&created)["id"].as_str().unwrap().to_string();
+    let (_, found) = http(port, "GET", "/api/memories?q=rollback", &host, t, None);
+    assert_eq!(j(&found)[0]["id"], id.as_str());
+    let (st, _) = http(
+        port,
+        "PUT",
+        &format!("/api/memories/{id}"),
+        &host,
+        t,
+        Some(&serde_json::json!({
+            "title": "Rollback quando o /health falha", "tags": ["deploy", "Deploy", " "]
+        })),
+    );
+    assert_eq!(st, 200);
+    let (_, shown) = http(port, "GET", &format!("/api/memories/{id}"), &host, t, None);
+    let shown = j(&shown);
+    assert_eq!(shown["meta"]["title"], "Rollback quando o /health falha");
+    assert_eq!(shown["meta"]["tags"], serde_json::json!(["deploy"]));
+    assert_eq!(shown["meta"]["source"], "user");
+    let (st, _) = http(
+        port,
+        "POST",
+        "/api/relate",
+        &host,
+        t,
+        Some(&serde_json::json!({
+            "id": id, "type": "fixes", "other_id": &first_id[..10]
+        })),
+    );
+    assert_eq!(st, 200);
+    let (_, other) = http(
+        port,
+        "GET",
+        &format!("/api/memories/{}", &first_id[..10]),
+        &host,
+        t,
+        None,
+    );
+    assert_eq!(j(&other)["relations"][0]["inverse"], true);
+    let (st, fb) = http(
+        port,
+        "POST",
+        &format!("/api/memories/{id}/feedback"),
+        &host,
+        t,
+        Some(&serde_json::json!({"verdict": "confirm"})),
+    );
+    assert_eq!(st, 200, "{fb}");
+    let (st, err) = http(
+        port,
+        "POST",
+        "/api/memories",
+        &host,
+        t,
+        Some(&serde_json::json!({"text": "curto"})),
+    );
+    assert_eq!(st, 400);
+    assert!(err.contains("não gravada"), "{err}");
+    let (_, ctx) = http(port, "GET", "/api/context?q=deploy", &host, t, None);
+    assert!(j(&ctx)["text"].as_str().unwrap().contains("Rollback"));
+    let (st, _) = http(
+        port,
+        "POST",
+        &format!("/api/memories/{id}/forget"),
+        &host,
+        t,
+        None,
+    );
+    assert_eq!(st, 200);
+    let (_, found) = http(port, "GET", "/api/memories?q=rollback", &host, t, None);
+    assert!(j(&found).as_array().unwrap().is_empty());
+
+    child.kill().unwrap();
+    let _ = child.wait();
+}
+
+#[test]
+fn ui_reuses_the_running_panel_for_any_project() {
+    use std::io::{BufRead, BufReader};
+    let e = Env::new();
+    e.remember(&["Memória do projeto principal sobre o deploy"]);
+    let other = e.proj.parent().unwrap().join("outro");
+    std::fs::create_dir_all(&other).unwrap();
+    e.cmd(&["init", "--project"])
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    e.cmd(&["remember", "Memória só do outro projeto sobre filas"])
+        .current_dir(&other)
+        .output()
+        .unwrap();
+
+    let mut child = e
+        .cmd(&["ui", "--no-open"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    let ui: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(e.home.join("ui.json")).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(e.home.join("ui.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let port = ui["port"].as_u64().unwrap() as u16;
+    let token = ui["token"].as_str().unwrap().to_string();
+    assert!(first.contains(&format!("#t={token}")));
+
+    // Segunda chamada, de outra pasta: reaproveita o mesmo servidor e sai na hora.
+    let out = e
+        .cmd(&["ui", "--no-open"])
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let second = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        second.contains(&format!("127.0.0.1:{port}/#t={token}&cwd=")),
+        "{second}"
+    );
+    assert!(second.contains("outro"), "{second}");
+
+    // O mesmo servidor mostra a memória de cada projeto pelo cwd.
+    let host = format!("127.0.0.1:{port}");
+    let list = |cwd: &std::path::Path| -> String {
+        http(
+            port,
+            "GET",
+            &format!("/api/memories?cwd={}", cwd.to_str().unwrap()),
+            &host,
+            Some(&token),
+            None,
+        )
+        .1
+    };
+    assert!(list(&other).contains("filas"));
+    assert!(!list(&other).contains("deploy"));
+    assert!(list(&e.proj).contains("deploy"));
+
+    child.kill().unwrap();
+    let _ = child.wait();
+}

@@ -321,6 +321,28 @@ sessões (decisão, preferência, receita), memory_remember; memória com ⚠, c
 memory_feedback.
 ```
 
+### Painel: ver, editar e conferir
+
+```sh
+qmemory ui                 # abre o painel no navegador
+qmemory ui --no-open       # só mostra o endereço
+```
+
+O painel lista e busca as memórias (com filtro por tipo e loja), mostra a confiança, os ⚠ e os ⚡,
+e deixa **editar** (título, texto, etiquetas, tipo, importância), **confirmar**, **rejeitar**,
+**arquivar** e **ligar** memórias. Também tem as abas **Contradições**, **Sugestões** (resumos de
+sessão para guardar ou descartar) e **Contexto** (o bloco que o agente recebe).
+
+Editar no painel conta como revisão de uma pessoa: a memória passa a ter fonte `user`, a sua
+autoria e confiança de pelo menos 0,9. Notas de cofre do Obsidian aparecem só para leitura.
+
+O painel só ouve em `127.0.0.1` e cada execução tem um token aleatório no endereço (`#t=…`):
+outra página aberta no navegador não consegue ler nem mudar a memória. Um painel aberto serve
+qualquer projeto (`&cwd=` no endereço) e fica anotado em `~/.qmemory/ui.json` (só você lê), então
+um segundo `qmemory ui` reaproveita o mesmo servidor. `--new` força outro; `--port` fixa a porta.
+
+O **QStudio** e o **QAgents** abrem este mesmo painel (veja "Na família Qubry").
+
 ## 9. Memória do projeto e do time
 
 **Projeto:** `.qmemory/` mora no repositório e vai junto com o código. A pasta `working/` fica fora
@@ -468,6 +490,7 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `pending [list\|show ID\|accept ID\|reject ID]` | Sugestões esperando aceite (`--all` no accept e no reject) |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
+| `ui [--no-open] [--port N] [--new]` | Painel web local para ver, editar e conferir |
 | `install claude\|codex [--apply]` | Liga aos agentes |
 | `stats` | Números por loja e tipo |
 | `embed [--on\|--off] [--model M] [--rebuild]` | Busca semântica opcional (Ollama local) |

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qmemory</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff; --panel: #f5f6f7; --line: #e1e3e6; --text: #1e2329; --muted: #5f6670;
+  --accent: #1f5eff; --accent-text: #ffffff; --warn: #b45309; --danger: #c62828; --ok: #1b7f4b;
+  --chip: #eef0f3; --focus: rgba(31, 94, 255, .35);
+  --mono: ui-monospace, "Geist Mono", "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --panel: #16191e; --line: #262a31; --text: #e6e8eb; --muted: #9aa0a6;
+    --accent: #2f6bff; --accent-text: #ffffff; --warn: #f5a524; --danger: #ff6b6b; --ok: #4ccf8a;
+    --chip: #1f232a; --focus: rgba(47, 107, 255, .45);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 13px/1.45 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+}
+header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 14px; margin: 0 6px 0 0; font-weight: 650; letter-spacing: -.01em; }
+header h1 span { color: var(--accent); }
+nav { display: flex; gap: 2px; }
+nav button { background: none; border: 0; color: var(--muted); padding: 5px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+nav button[aria-selected="true"] { background: var(--chip); color: var(--text); font-weight: 600; }
+.badge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-size: 11px; text-align: center; margin-left: 4px; }
+.spacer { flex: 1; }
+input, select, textarea, button { font: inherit; color: inherit; }
+input[type=search], input[type=text], select, textarea {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px;
+}
+input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+textarea { width: 100%; resize: vertical; font-family: var(--mono); font-size: 12px; }
+.btn { background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn.danger { color: var(--danger); }
+.btn:disabled { opacity: .5; cursor: default; }
+main { flex: 1; display: flex; min-height: 0; }
+#list { flex: 1; overflow: auto; padding: 10px 14px; min-width: 260px; }
+#detail { width: min(46%, 560px); border-left: 1px solid var(--line); overflow: auto; padding: 14px; display: none; }
+#detail.open { display: block; }
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.toolbar input[type=search] { flex: 1; min-width: 180px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; background: var(--bg); }
+.card:hover { border-color: var(--muted); }
+.card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.card h3 { margin: 0 0 3px; font-size: 13px; font-weight: 600; }
+.card p { margin: 0; color: var(--muted); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; font-size: 11px; color: var(--muted); align-items: center; }
+.chip { background: var(--chip); border-radius: 4px; padding: 0 6px; }
+.chip.t-semantic { color: var(--accent); } .chip.t-procedural { color: var(--ok); }
+.chip.t-episodic { color: var(--warn); } .chip.t-working { color: var(--muted); }
+.warn { color: var(--warn); font-weight: 600; } .contra { color: var(--danger); font-weight: 600; }
+.conf { display: inline-flex; align-items: center; gap: 4px; }
+.conf i { display: inline-block; width: 34px; height: 4px; border-radius: 2px; background: var(--line); position: relative; overflow: hidden; }
+.conf i b { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.empty { color: var(--muted); padding: 30px 0; text-align: center; }
+label.f { display: block; margin: 10px 0 3px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row > * { flex: 1; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+.note { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: var(--muted); margin: 8px 0; }
+.rels { list-style: none; padding: 0; margin: 4px 0; }
+.rels li { padding: 3px 0; display: flex; gap: 6px; align-items: baseline; }
+.rels a { color: var(--accent); cursor: pointer; text-decoration: none; }
+code, .mono { font-family: var(--mono); font-size: 11.5px; }
+pre { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-family: var(--mono); font-size: 12px; }
+#toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 6px 12px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+#toast.show { opacity: .95; }
+.stores { color: var(--muted); font-size: 11px; }
+@media (max-width: 720px) { #detail { position: fixed; inset: 0; width: auto; background: var(--bg); z-index: 2; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>q</span>memory</h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="memories" aria-selected="true">Memórias</button>
+    <button role="tab" data-tab="conflicts">Contradições <span id="nConflicts"></span></button>
+    <button role="tab" data-tab="pending">Sugestões <span id="nPending"></span></button>
+    <button role="tab" data-tab="context">Contexto</button>
+  </nav>
+  <span class="spacer"></span>
+  <span class="stores" id="stores"></span>
+  <button class="btn primary" id="newBtn">Nova memória</button>
+</header>
+<main>
+  <section id="list" aria-live="polite"></section>
+  <aside id="detail" aria-label="Detalhe"></aside>
+</main>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const token = hashParams.get("t") || "";
+// Pasta do projeto: um servidor atende qualquer projeto, a página diz qual.
+const cwd = hashParams.get("cwd") || "";
+const TYPES = { semantic: "fato", procedural: "como fazer", episodic: "episódio", working: "em andamento" };
+const RELS = { causes: ["causa", "causada por"], fixes: ["corrige", "corrigida por"], contradicts: ["contradiz", "contradita por"], relates: ["ligada a", "ligada a"] };
+const state = { tab: "memories", q: "", type: "", scope: "", selected: null, info: null, items: [] };
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const short = (id) => String(id).slice(0, 10);
+
+async function api(method, path, body) {
+  if (cwd) path += (path.includes("?") ? "&" : "?") + "cwd=" + encodeURIComponent(cwd);
+  const r = await fetch("/api/" + path, {
+    method, headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const v = await r.json().catch(() => ({ error: "resposta inválida" }));
+  if (!r.ok) throw new Error(v.error || r.statusText);
+  return v;
+}
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 2200); }
+function fail(e) { toast("Erro: " + e.message); }
+
+async function loadInfo() {
+  state.info = await api("GET", "info");
+  document.title = "qmemory · " + String(state.info.cwd).split("/").filter(Boolean).pop();
+  $("#stores").textContent = state.info.stores.map((s) => `${s.name} ${s.count}`).join(" · ") + (state.info.semantic ? " · busca semântica" : "");
+  $("#nPending").innerHTML = state.info.pending ? `<span class="badge">${state.info.pending}</span>` : "";
+}
+
+function confBar(c) { return `<span class="conf" title="confiança ${c.toFixed(2)}"><i><b style="width:${Math.round(c * 100)}%"></b></i>${c.toFixed(2)}</span>`; }
+function relMarks(rels) {
+  const contra = (rels || []).filter((r) => r.rel === "contradicts").length;
+  const other = (rels || []).length - contra;
+  return (contra ? `<span class="contra" title="contradiz outra memória">⚡ ${contra}</span>` : "") + (other ? `<span class="chip">↔ ${other}</span>` : "");
+}
+
+async function renderMemories() {
+  const stores = state.info ? state.info.stores : [];
+  const list = $("#list");
+  list.innerHTML = `<div class="toolbar">
+      <input type="search" id="q" placeholder="Buscar (palavras${state.info && state.info.semantic ? " ou sentido" : ""})" value="${esc(state.q)}" aria-label="Buscar">
+      <select id="type" aria-label="Tipo"><option value="">Todos os tipos</option>${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${state.type === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <select id="scope" aria-label="Loja"><option value="">Todas as lojas</option>${stores.map((s) => `<option value="${esc(s.name)}" ${state.scope === s.name ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+    </div><div id="cards"><div class="empty">Carregando…</div></div>`;
+  const q = $("#q");
+  q.addEventListener("input", () => { state.q = q.value; clearTimeout(renderMemories.h); renderMemories.h = setTimeout(loadCards, 250); });
+  $("#type").addEventListener("change", (e) => { state.type = e.target.value; loadCards(); });
+  $("#scope").addEventListener("change", (e) => { state.scope = e.target.value; loadCards(); });
+  await loadCards();
+}
+
+async function loadCards() {
+  const params = new URLSearchParams({ limit: "200" });
+  if (state.q.trim()) params.set("q", state.q.trim());
+  if (state.type) params.set("type", state.type);
+  if (state.scope) params.set("scope", state.scope);
+  try {
+    state.items = await api("GET", "memories?" + params);
+  } catch (e) { $("#cards").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const cards = $("#cards");
+  if (!state.items.length) {
+    cards.innerHTML = `<div class="empty">${state.q ? "Nada encontrado." : "Memória vazia. Use “Nova memória” ou deixe os agentes gravarem pelo MCP."}</div>`;
+    return;
+  }
+  cards.innerHTML = state.items.map((h) => `
+    <article class="card ${state.selected === h.id ? "sel" : ""}" data-id="${esc(h.id)}" tabindex="0">
+      <h3>${h.stale ? '<span class="warn" title="antiga ou de baixa confiança">⚠</span> ' : ""}${esc(h.title)}</h3>
+      ${h.body && h.body.trim() !== h.title ? `<p>${esc(h.body)}</p>` : ""}
+      <div class="meta">
+        <span class="chip t-${h.type}">${TYPES[h.type] || h.type}</span>
+        <span class="chip">${esc(h.store)}</span>
+        <span>${esc(h.source)}${h.agent ? " · " + esc(h.agent) : ""}</span>
+        ${confBar(h.confidence)}
+        <span>${String(h.updated).slice(0, 10)}</span>
+        ${relMarks(h.relations)}
+        ${(h.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
+      </div>
+    </article>`).join("");
+  cards.querySelectorAll(".card").forEach((c) => {
+    c.addEventListener("click", () => openDetail(c.dataset.id));
+    c.addEventListener("keydown", (e) => { if (e.key === "Enter") openDetail(c.dataset.id); });
+  });
+}
+
+async function openDetail(id) {
+  state.selected = id;
+  document.querySelectorAll(".card").forEach((c) => c.classList.toggle("sel", c.dataset.id === id));
+  const d = $("#detail");
+  d.classList.add("open");
+  d.innerHTML = '<div class="empty">Carregando…</div>';
+  let m;
+  try { m = await api("GET", "memories/" + encodeURIComponent(id)); } catch (e) { d.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const meta = m.meta, ro = m.read_only;
+  d.innerHTML = `
+    <div class="row" style="justify-content:space-between"><span class="mono">${esc(meta.id)}</span><button class="btn" id="close" style="flex:0">Fechar</button></div>
+    ${ro ? '<div class="note">Nota de um cofre do Obsidian: só leitura. Edite no Obsidian.</div>' : ""}
+    <label class="f" for="eTitle">Título</label>
+    <input type="text" id="eTitle" value="${esc(meta.title)}" style="width:100%" ${ro ? "disabled" : ""}>
+    <label class="f" for="eBody">Texto</label>
+    <textarea id="eBody" rows="10" ${ro ? "disabled" : ""}>${esc(m.body)}</textarea>
+    <div class="row">
+      <div><label class="f" for="eType">Tipo</label><select id="eType" style="width:100%" ${ro ? "disabled" : ""}>${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${meta.type === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div><label class="f" for="eImp">Importância</label><input type="text" id="eImp" value="${meta.importance}" style="width:100%" ${ro ? "disabled" : ""}></div>
+    </div>
+    <label class="f" for="eTags">Etiquetas (separadas por vírgula)</label>
+    <input type="text" id="eTags" value="${esc((meta.tags || []).join(", "))}" style="width:100%" ${ro ? "disabled" : ""}>
+    <div class="meta" style="margin-top:10px">
+      <span class="chip">${esc(m.store)}</span><span>fonte ${esc(meta.source)}${meta.author ? " · " + esc(meta.author) : ""}${meta.agent ? " · " + esc(meta.agent) : ""}</span>
+      ${confBar(m.confidence)}<span>criada ${String(meta.created).slice(0, 10)} · atualizada ${String(meta.updated).slice(0, 10)}</span>
+    </div>
+    ${ro ? "" : `<div class="actions">
+      <button class="btn primary" id="save">Salvar</button>
+      <button class="btn" id="confirm" title="Continua valendo: sobe a confiança">Confirmar</button>
+      <button class="btn" id="reject" title="Errada ou desatualizada: derruba a confiança">Rejeitar</button>
+      <button class="btn danger" id="forget" title="Vai para .archive/ (nada é apagado)">Arquivar</button>
+    </div>`}
+    <label class="f">Relações</label>
+    <ul class="rels">${(m.relations || []).map((r) => `<li>${r.rel === "contradicts" ? '<span class="contra">⚡</span>' : ""}<span>${RELS[r.rel][r.inverse ? 1 : 0]}</span> <a data-open="${esc(r.id)}">${esc(r.title || short(r.id))}</a> <span class="mono">${short(r.id)}</span>${r.inverse || ro ? "" : ` <button class="btn" data-unrel="${esc(r.id)}" data-rel="${r.rel}" style="padding:0 6px">×</button>`}</li>`).join("") || '<li class="stores">Nenhuma.</li>'}</ul>
+    ${ro ? "" : `<div class="row">
+      <select id="rType" style="flex:0 0 auto">${Object.entries(RELS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("")}</select>
+      <input type="text" id="rId" placeholder="id da outra memória (começo basta)">
+      <button class="btn" id="relate" style="flex:0 0 auto">Ligar</button>
+    </div>`}
+    <label class="f">Arquivo</label><div class="mono" style="word-break:break-all;color:var(--muted)">${esc(m.path)}</div>`;
+  $("#close").onclick = () => { d.classList.remove("open"); state.selected = null; document.querySelectorAll(".card.sel").forEach((c) => c.classList.remove("sel")); };
+  d.querySelectorAll("[data-open]").forEach((a) => (a.onclick = () => openDetail(a.dataset.open)));
+  if (ro) return;
+  const act = async (fn, msg) => { try { await fn(); toast(msg); await loadInfo(); await loadCards(); } catch (e) { fail(e); } };
+  $("#save").onclick = () => act(async () => {
+    const r = await api("PUT", "memories/" + encodeURIComponent(meta.id), {
+      title: $("#eTitle").value, body: $("#eBody").value, type: $("#eType").value,
+      importance: parseFloat($("#eImp").value.replace(",", ".")),
+      tags: $("#eTags").value.split(",").map((t) => t.trim()).filter(Boolean),
+    });
+    await openDetail(r.id);
+  }, "Salva (conta como revisada por você)");
+  $("#confirm").onclick = () => act(async () => { await api("POST", `memories/${encodeURIComponent(meta.id)}/feedback`, { verdict: "confirm" }); await openDetail(meta.id); }, "Confirmada");
+  $("#reject").onclick = () => act(async () => {
+    const r = await api("POST", `memories/${encodeURIComponent(meta.id)}/feedback`, { verdict: "reject" });
+    if (r.archived) $("#close").click(); else await openDetail(meta.id);
+  }, "Rejeitada");
+  $("#forget").onclick = () => { if (confirm("Arquivar esta memória? Ela sai da busca e vai para .archive/.")) act(async () => { await api("POST", `memories/${encodeURIComponent(meta.id)}/forget`); $("#close").click(); }, "Arquivada"); };
+  $("#relate").onclick = () => act(async () => { await api("POST", "relate", { id: meta.id, type: $("#rType").value, other_id: $("#rId").value.trim() }); await openDetail(meta.id); }, "Ligadas");
+  d.querySelectorAll("[data-unrel]").forEach((b) => (b.onclick = () => act(async () => { await api("POST", "relate", { id: meta.id, type: b.dataset.rel, other_id: b.dataset.unrel, remove: true }); await openDetail(meta.id); }, "Relação desfeita")));
+}
+
+function openNew() {
+  state.selected = null;
+  const d = $("#detail");
+  d.classList.add("open");
+  const stores = (state.info ? state.info.stores : []).filter((s) => !s.read_only);
+  d.innerHTML = `
+    <div class="row" style="justify-content:space-between"><strong>Nova memória</strong><button class="btn" id="close" style="flex:0">Fechar</button></div>
+    <label class="f" for="nTitle">Título (opcional)</label><input type="text" id="nTitle" style="width:100%">
+    <label class="f" for="nBody">Texto</label><textarea id="nBody" rows="8" placeholder="Curto e autossuficiente: o que vale lembrar nas próximas sessões"></textarea>
+    <div class="row">
+      <div><label class="f" for="nType">Tipo</label><select id="nType" style="width:100%">${Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>
+      <div><label class="f" for="nScope">Loja</label><select id="nScope" style="width:100%">${stores.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")}</select></div>
+    </div>
+    <label class="f" for="nTags">Etiquetas</label><input type="text" id="nTags" style="width:100%" placeholder="build, deploy">
+    <div class="actions"><button class="btn primary" id="create">Gravar</button></div>
+    <div id="nOut"></div>`;
+  const proj = stores.find((s) => s.name === "project");
+  if (proj) $("#nScope").value = "project";
+  $("#close").onclick = () => d.classList.remove("open");
+  $("#create").onclick = async () => {
+    try {
+      const r = await api("POST", "memories", {
+        text: $("#nBody").value, title: $("#nTitle").value || undefined, type: $("#nType").value,
+        scope: $("#nScope").value, tags: $("#nTags").value.split(",").map((t) => t.trim()).filter(Boolean),
+      });
+      const conflicts = (r.conflicts || []).map((c) => `<li><span class="contra">⚡</span> pode contradizer <a data-open="${esc(c.id)}">${esc(c.title)}</a> (${esc(c.reason)})</li>`).join("");
+      toast(r.outcome === "merged" ? "Juntada com uma parecida" : "Gravada");
+      await loadInfo(); await loadCards();
+      if (conflicts) { $("#nOut").innerHTML = `<ul class="rels">${conflicts}</ul>`; $("#nOut").querySelectorAll("[data-open]").forEach((a) => (a.onclick = () => openDetail(a.dataset.open))); }
+      else await openDetail(r.id);
+    } catch (e) { fail(e); }
+  };
+  $("#nBody").focus();
+}
+
+async function renderConflicts() {
+  const list = $("#list");
+  list.innerHTML = '<div class="empty">Procurando…</div>';
+  try {
+    const pairs = await api("GET", "conflicts");
+    $("#nConflicts").innerHTML = pairs.length ? `<span class="badge">${pairs.length}</span>` : "";
+    list.innerHTML = pairs.length ? `<div class="note">⚡ marcadas como contraditórias · ? suspeitas pelo texto (negação, palavras opostas, números diferentes). Abra as duas e decida: rejeitar a errada, editar, ou ligar com “contradiz” se as duas valem.</div>` + pairs.map((p) => `
+      <article class="card"><h3>${p.marked ? '<span class="contra">⚡</span>' : "?"} <a data-open="${esc(p.a.id)}" style="color:var(--accent);cursor:pointer">${esc(p.a.title)}</a></h3>
+      <h3>× <a data-open="${esc(p.b.id)}" style="color:var(--accent);cursor:pointer">${esc(p.b.title)}</a></h3>
+      <div class="meta"><span>${esc(p.reason)}</span><span class="chip">${esc(p.a.store)}</span><span class="chip">${esc(p.b.store)}</span></div></article>`).join("")
+      : '<div class="empty">Nenhuma contradição à vista.</div>';
+    list.querySelectorAll("[data-open]").forEach((a) => (a.onclick = (e) => { e.stopPropagation(); openDetail(a.dataset.open); }));
+  } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function renderPending() {
+  const list = $("#list");
+  try {
+    const items = await api("GET", "pending");
+    list.innerHTML = items.length ? '<div class="note">Resumos de fim de sessão do Claude Code. Nada vira memória sem você aceitar.</div>' + items.map((p) => `
+      <article class="card" style="cursor:default"><h3>${esc(p.title)}</h3><pre>${esc(p.body)}</pre>
+      <div class="actions"><button class="btn primary" data-acc="${esc(p.id)}">Guardar</button><button class="btn" data-rej="${esc(p.id)}">Descartar</button></div></article>`).join("")
+      : '<div class="empty">Nenhuma sugestão esperando.</div>';
+    const act = async (id, action) => { try { const r = await api("POST", `pending/${id}/${action}`); toast(r.message); await loadInfo(); await renderPending(); } catch (e) { fail(e); } };
+    list.querySelectorAll("[data-acc]").forEach((b) => (b.onclick = () => act(b.dataset.acc, "accept")));
+    list.querySelectorAll("[data-rej]").forEach((b) => (b.onclick = () => act(b.dataset.rej, "reject")));
+  } catch (e) { list.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function renderContext() {
+  const list = $("#list");
+  list.innerHTML = `<div class="note">O bloco que os agentes recebem no começo da sessão (hook do Claude Code ou memory_context).</div>
+    <div class="toolbar"><input type="search" id="cq" placeholder="Assunto (opcional)"><input type="text" id="cb" value="1500" style="width:80px" aria-label="Orçamento em tokens"><button class="btn primary" id="cgo">Montar</button></div><pre id="cout">…</pre>`;
+  const go = async () => {
+    try {
+      const p = new URLSearchParams({ budget: $("#cb").value });
+      if ($("#cq").value.trim()) p.set("q", $("#cq").value.trim());
+      const r = await api("GET", "context?" + p);
+      $("#cout").textContent = r.text || "Memória vazia por enquanto.";
+    } catch (e) { fail(e); }
+  };
+  $("#cgo").onclick = go; $("#cq").addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  go();
+}
+
+function show(tab) {
+  state.tab = tab;
+  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  $("#detail").classList.remove("open");
+  ({ memories: renderMemories, conflicts: renderConflicts, pending: renderPending, context: renderContext })[tab]();
+}
+document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+$("#newBtn").onclick = () => { if (state.tab !== "memories") show("memories"); openNew(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA" && $("#q")) { e.preventDefault(); $("#q").focus(); }
+  if (e.key === "Escape" && $("#detail").classList.contains("open")) $("#detail").classList.remove("open");
+});
+// Outra sessão ou agente gravou algo? Atualiza ao voltar para a janela.
+window.addEventListener("focus", () => { loadInfo().catch(() => {}); if (state.tab === "memories") loadCards(); });
+
+(async () => {
+  if (!token) { $("#list").innerHTML = '<div class="empty">Abra pelo endereço que o <code>qmemory ui</code> mostra (ele traz o token).</div>'; return; }
+  try { await loadInfo(); show("memories"); api("GET", "conflicts").then((p) => { $("#nConflicts").innerHTML = p.length ? `<span class="badge">${p.length}</span>` : ""; }).catch(() => {}); }
+  catch (e) { $("#list").innerHTML = `<div class="empty">Não consegui falar com o qmemory: ${esc(e.message)}</div>`; }
+})();
+</script>
+</body>
+</html>

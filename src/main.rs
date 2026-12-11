@@ -9,6 +9,7 @@ mod integrate;
 mod mcp;
 mod memory;
 mod policy;
+mod server;
 mod session;
 mod store;
 mod util;
@@ -185,6 +186,21 @@ enum Cmd {
     },
     /// Servidor MCP por stdio, para Claude Code, Codex, QStudio, QAgents e outros.
     Mcp,
+    /// Painel web local para ver, editar e conferir memórias (o mesmo do QStudio e do QAgents).
+    Ui {
+        /// Porta (0 = uma livre).
+        #[arg(short, long, default_value_t = 0)]
+        port: u16,
+        /// Não abre o navegador; só imprime o endereço (os apps da família usam isto).
+        #[arg(long)]
+        no_open: bool,
+        /// Token fixo de acesso à API (padrão: um aleatório a cada execução).
+        #[arg(long, env = "QMEMORY_UI_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+        /// Sobe outro servidor mesmo se já houver um aberto.
+        #[arg(long)]
+        new: bool,
+    },
     /// Liga o qmemory a um agente.
     Install {
         #[arg(value_enum)]
@@ -350,6 +366,18 @@ fn run(cli: Cli) -> Result<()> {
     let cwd = std::env::current_dir()?;
     match cli.cmd {
         Cmd::Mcp => mcp::serve(),
+        Cmd::Ui {
+            port,
+            no_open,
+            token,
+            new,
+        } => server::serve_ui(server::UiOpts {
+            port,
+            cwd: cwd.clone(),
+            token,
+            open: !no_open,
+            new,
+        }),
         Cmd::Install {
             agent: Agent::Claude,
             apply,

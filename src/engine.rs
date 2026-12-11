@@ -40,6 +40,17 @@ pub struct Write {
     pub relations: Vec<(Rel, String)>,
 }
 
+/// Mudanças de uma edição (só os campos presentes mudam).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct Edit {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub tags: Option<Vec<String>>,
+    #[serde(rename = "type")]
+    pub kind: Option<Kind>,
+    pub importance: Option<f64>,
+}
+
 /// Memória existente que parece dizer o contrário da que está sendo gravada.
 #[derive(Clone, Debug, Serialize)]
 pub struct Conflict {
@@ -428,6 +439,68 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// Edição feita por uma pessoa (painel): troca título, texto, etiquetas, tipo ou
+    /// importância. Passa pelos segredos e pelo portão de tamanho. Uma pessoa revisou, então a
+    /// fonte vira `user`, a autoria passa a ser dela e a confiança sobe para pelo menos 0,9.
+    pub fn edit(&mut self, id: &str, e: Edit) -> Result<Memory> {
+        let entry = self.resolve(id)?;
+        let st = self.writable_store_of(&entry)?.clone();
+        let mut m = entry.memory.clone();
+        if let Some(t) = e.title {
+            let t = t.trim().to_string();
+            if t.is_empty() {
+                bail!("o título não pode ficar vazio");
+            }
+            m.meta.title = if self.cfg.policy.redact_secrets {
+                policy::redact(&t).0
+            } else {
+                t
+            };
+        }
+        if let Some(b) = e.body {
+            let b = b.trim().to_string();
+            m.body = if self.cfg.policy.redact_secrets {
+                policy::redact(&b).0
+            } else {
+                b
+            };
+        }
+        if let Some(tags) = e.tags {
+            let mut tags: Vec<String> = tags
+                .iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            tags.sort();
+            tags.dedup();
+            m.meta.tags = tags;
+        }
+        if let Some(k) = e.kind {
+            m.meta.kind = k;
+        }
+        if let Some(i) = e.importance {
+            if !(0.0..=1.0).contains(&i) {
+                bail!("a importância vai de 0 a 1");
+            }
+            m.meta.importance = i;
+        }
+        if let Err(reason) = policy::gate(
+            &self.cfg.policy,
+            &m.body,
+            m.meta.importance,
+            m.meta.confidence.max(Source::User.default_confidence()),
+        ) {
+            bail!("não gravada: {reason}");
+        }
+        m.meta.source = Source::User;
+        m.meta.author = Some(self.author.clone());
+        m.meta.confidence = m.meta.confidence.max(Source::User.default_confidence());
+        m.meta.updated = Utc::now();
+        st.write(&m, Some(&entry.path))?;
+        self.index.sync(std::slice::from_ref(&st))?;
+        Ok(m)
     }
 
     /// Liga (ou, com `remove`, desliga) duas memórias com uma relação tipada.

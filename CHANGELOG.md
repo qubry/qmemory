@@ -2,6 +2,9 @@
 
 ## Ainda sem versão
 
+- `qmemory ui`: painel web local para listar, buscar, editar, confirmar, rejeitar, arquivar e ligar
+  memórias, com abas de contradições, sugestões de sessão e contexto. Só em `127.0.0.1`, com token
+  por execução; um painel aberto serve qualquer projeto e é reaproveitado (`~/.qmemory/ui.json`).
 - Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`, `relates`): `remember --rel`,
   `qmemory relate`, `memory_relate` no MCP, as duas pontas no `show`, `recall` e `context`.
 - Aviso de contradição na escrita (negação, palavras opostas, números diferentes) e
