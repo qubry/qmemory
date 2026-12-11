@@ -1,6 +1,7 @@
 //! qmemory: memória para IA, agentes e times. Da família Qubry.
 
 mod config;
+mod embed;
 mod engine;
 mod import;
 mod index;
@@ -181,6 +182,21 @@ enum Cmd {
     },
     /// Refaz o índice a partir dos arquivos.
     Reindex,
+    /// Busca semântica opcional: liga, desliga e calcula os vetores (embeddings locais, Ollama).
+    Embed {
+        /// Liga a busca semântica na config (`[embeddings] enabled = true`).
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Desliga.
+        #[arg(long)]
+        off: bool,
+        /// Modelo do Ollama (padrão nomic-embed-text).
+        #[arg(long)]
+        model: Option<String>,
+        /// Apaga os vetores e calcula tudo de novo.
+        #[arg(long)]
+        rebuild: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -622,6 +638,40 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::SessionEnd { transcript, hook } => cmd_session_end(&cwd, transcript, hook),
         Cmd::Pending { action } => {
             cmd_pending(&cwd, action.unwrap_or(PendingCmd::List { json: false }))
+        }
+        Cmd::Embed {
+            on,
+            off,
+            model,
+            rebuild,
+        } => {
+            let home = config::home()?;
+            let mut cfg = config::Config::load(&home)?;
+            if on || off || model.is_some() {
+                if on {
+                    cfg.embeddings.enabled = true;
+                }
+                if off {
+                    cfg.embeddings.enabled = false;
+                }
+                if let Some(m) = model {
+                    cfg.embeddings.model = m;
+                }
+                cfg.save(&home)?;
+            }
+            let ec = &cfg.embeddings;
+            if !ec.enabled {
+                println!(
+                    "Busca semântica desligada. Para ligar: instale o Ollama, rode `ollama pull {}` e `qmemory embed --on`.",
+                    ec.model
+                );
+                return Ok(());
+            }
+            println!("Busca semântica ligada: {} em {}", ec.model, ec.url);
+            let eng = Engine::open(&cwd)?;
+            let (n, total) = eng.embed_all(rebuild)?;
+            println!("✓ {n} vetor(es) calculado(s) agora; {total} memória(s) com vetor");
+            Ok(())
         }
         Cmd::Reindex => {
             let mut eng = Engine::open(&cwd)?;

@@ -19,7 +19,7 @@
 
 - [x] Cofre do Obsidian como loja só de leitura: entra na busca sem ser copiado e sem decaimento (`qmemory vault`, 11/12/2026)
 - [x] Hook de fim de sessão no Claude Code que sugere um resumo episódico (sem LLM: arquivos tocados, comandos) (`session-end` e `pending`, 11/12/2026)
-- [ ] Busca semântica opcional com embeddings locais (desligada por padrão)
+- [x] Busca semântica opcional com embeddings locais (desligada por padrão) (`qmemory embed`, Ollama, 11/12/2026)
 - [ ] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição
 - [ ] Painel no QStudio e no QAgents (ver, editar e conferir memórias)
 - [ ] Servidor HTTP opcional para times sem git

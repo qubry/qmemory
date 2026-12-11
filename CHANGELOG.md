@@ -2,6 +2,10 @@
 
 ## Ainda sem versão
 
+- Busca semântica opcional com embeddings locais: `qmemory embed --on` (Ollama nesta máquina,
+  modelo padrão `embeddinggemma`). Mistura palavras e sentido, acha memórias sem palavra em comum,
+  calcula vetores só do que mudou e segue só por palavras se o Ollama cair. Desligada por padrão;
+  endereço fora da máquina só com `allow_remote`. Índice no esquema 3.
 - Resumo de fim de sessão, sem LLM: `qmemory session-end` (hook `SessionEnd` do Claude Code,
   instalado pelo `install claude`) junta pedido, arquivos alterados e comandos que mudaram algo, e
   deixa como sugestão em `qmemory pending` (`accept`, `reject`, `show`). O `context` avisa o agente

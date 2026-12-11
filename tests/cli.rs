@@ -802,3 +802,110 @@ fn session_end_hook_suggests_and_accept_records() {
     e.ok(&["pending", "reject", "--all"]);
     assert!(e.home.join("pending/.rejected").read_dir().unwrap().count() == 1);
 }
+
+/// Ollama falso: responde `/api/embed` com vetores de "conceitos" (banco, deploy, testes),
+/// para testar a busca semântica sem rede e sem modelo.
+fn fake_ollama() -> String {
+    use std::io::{BufRead, BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let concepts: [&[&str]; 3] = [
+                &["banco", "base", "dados", "postgres"],
+                &["publicar", "deploy", "colocar no ar"],
+                &["testes", "nextest"],
+            ];
+            let vecs: Vec<Vec<f32>> = req["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    let t = t.as_str().unwrap().to_lowercase();
+                    let mut v: Vec<f32> = concepts
+                        .iter()
+                        .map(|ws| ws.iter().filter(|w| t.contains(*w)).count() as f32)
+                        .collect();
+                    v.push(0.05);
+                    v
+                })
+                .collect();
+            let out = serde_json::json!({"model": req["model"], "embeddings": vecs}).to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                out.len()
+            );
+        }
+    });
+    format!("http://127.0.0.1:{}", addr.port())
+}
+
+#[test]
+fn semantic_search_is_optional_and_local() {
+    let e = Env::new();
+    e.remember(&["O banco de produção é Postgres 16 na AWS RDS"]);
+    e.remember(&[
+        "Para publicar o site rode make deploy e confira /health",
+        "-t",
+        "procedural",
+    ]);
+    e.remember(&["Os testes de integração rodam com cargo nextest"]);
+
+    // Desligada por padrão: sem palavra em comum, nada.
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "como colocar no ar", "--json"])).unwrap();
+    assert!(hits.as_array().unwrap().is_empty(), "{hits}");
+    assert!(e.ok(&["embed"]).contains("desligada"));
+
+    // Ligada com um Ollama (falso) nesta máquina: acha pelo sentido.
+    let url = fake_ollama();
+    let cfg_path = e.home.join("config.toml");
+    let cfg = std::fs::read_to_string(&cfg_path)
+        .unwrap()
+        .replace("enabled = false", "enabled = true")
+        .replace("\"http://127.0.0.1:11434\"", &format!("\"{url}\""))
+        .replace("\"embeddinggemma\"", "\"falso\"");
+    assert!(cfg.contains(&url), "{cfg}");
+    std::fs::write(&cfg_path, cfg).unwrap();
+    let out = e.ok(&["embed"]);
+    assert!(out.contains("3 vetor(es) calculado(s)"), "{out}");
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "como colocar no ar", "--json"])).unwrap();
+    let hits = hits.as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0]["title"].as_str().unwrap().contains("publicar"));
+    assert!(hits[0]["semantic"].as_f64().unwrap() > 0.9);
+
+    // Memória nova ganha vetor na próxima busca, sem rodar o embed.
+    e.remember(&["As migrações da base usam sqlx migrate"]);
+    let hits: serde_json::Value =
+        serde_json::from_str(&e.ok(&["recall", "onde ficam os dados", "--json"])).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 2, "{hits}");
+
+    // Endereço fora da máquina é recusado: a busca segue só por palavras, com aviso.
+    let cfg = std::fs::read_to_string(&cfg_path)
+        .unwrap()
+        .replace(&url, "http://10.1.2.3:11434");
+    std::fs::write(&cfg_path, cfg).unwrap();
+    let out = e.run(&["recall", "nextest", "--json"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("não é desta máquina"));
+    let hits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+}

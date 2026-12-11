@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub struct Index {
     conn: Connection,
@@ -21,6 +21,9 @@ pub struct Index {
 /// Uma memória lida do índice.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// Chave da linha no índice: o caminho, ou `nota.md#origem` numa nota de cofre.
+    pub key: String,
+    /// Arquivo da memória (num cofre, a nota).
     pub path: PathBuf,
     /// Raiz da loja (chave de `Store::key`).
     pub root: String,
@@ -44,7 +47,7 @@ impl Index {
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version != SCHEMA_VERSION {
             conn.execute_batch(
-                "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts;
+                "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS vectors;
                  CREATE TABLE files(
                     path TEXT PRIMARY KEY, file TEXT NOT NULL, root TEXT NOT NULL,
                     mtime INTEGER NOT NULL, size INTEGER NOT NULL, id TEXT NOT NULL,
@@ -55,6 +58,9 @@ impl Index {
                  CREATE VIRTUAL TABLE fts USING fts5(
                     path UNINDEXED, title, tags, body,
                     tokenize = 'unicode61 remove_diacritics 2');
+                 CREATE TABLE vectors(
+                    path TEXT PRIMARY KEY, model TEXT NOT NULL, hash TEXT NOT NULL,
+                    vec BLOB NOT NULL);
                  CREATE TABLE IF NOT EXISTS access(
                     id TEXT PRIMARY KEY, count INTEGER NOT NULL, last TEXT NOT NULL);",
             )?;
@@ -151,18 +157,20 @@ impl Index {
     }
 
     fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<(Entry, f64)> {
-        // A coluna 0 é o arquivo (`file`): numa nota de cofre cortada em partes, todas apontam
-        // para a mesma nota.
-        let path: String = r.get(0)?;
-        let root: String = r.get(1)?;
-        let meta: String = r.get(2)?;
-        let body: String = r.get(3)?;
-        let score: f64 = r.get(4)?;
+        // Colunas: chave, arquivo (`file`; numa nota de cofre cortada em partes, todas apontam
+        // para a mesma nota), loja, metadados, corpo e nota.
+        let key: String = r.get(0)?;
+        let path: String = r.get(1)?;
+        let root: String = r.get(2)?;
+        let meta: String = r.get(3)?;
+        let body: String = r.get(4)?;
+        let score: f64 = r.get(5)?;
         let meta = serde_json::from_str(&meta).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
         })?;
         Ok((
             Entry {
+                key,
                 path: PathBuf::from(path),
                 root,
                 memory: Memory { meta, body },
@@ -192,7 +200,7 @@ impl Index {
         let mut args: Vec<String> = Vec::new();
         let sql = if terms.is_empty() {
             format!(
-                "SELECT file, root, meta, body, 0.0 FROM files
+                "SELECT path, file, root, meta, body, 0.0 FROM files
                  WHERE root IN ({roots_ph}) AND kind IN ({kinds_ph}) LIMIT {limit}"
             )
         } else {
@@ -202,7 +210,7 @@ impl Index {
                 .collect();
             args.push(fts.join(" OR "));
             format!(
-                "SELECT f.file, f.root, f.meta, f.body, -bm25(fts, 0.0, 6.0, 3.0, 1.0) AS rel
+                "SELECT f.path, f.file, f.root, f.meta, f.body, -bm25(fts, 0.0, 6.0, 3.0, 1.0) AS rel
                  FROM fts JOIN files f ON f.path = fts.path
                  WHERE fts MATCH ? AND f.root IN ({roots_ph}) AND f.kind IN ({kinds_ph})
                  ORDER BY rel DESC LIMIT {limit}"
@@ -218,7 +226,7 @@ impl Index {
     /// Entradas cujo id começa com `prefix`.
     pub fn by_id(&self, prefix: &str, roots: &[String]) -> Result<Vec<Entry>> {
         let sql = format!(
-            "SELECT file, root, meta, body, 0.0 FROM files WHERE id LIKE ?1 || '%' AND root IN ({})",
+            "SELECT path, file, root, meta, body, 0.0 FROM files WHERE id LIKE ?1 || '%' AND root IN ({})",
             placeholders(roots.len())
         );
         let mut args = vec![prefix.to_uppercase()];
@@ -228,6 +236,108 @@ impl Index {
         Ok(rows
             .map(|r| r.map(|(e, _)| e))
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Entradas pelas chaves, só das lojas e tipos pedidos.
+    pub fn by_keys(&self, keys: &[String], roots: &[String], kinds: &[Kind]) -> Result<Vec<Entry>> {
+        if keys.is_empty() {
+            return Ok(vec![]);
+        }
+        let kind_list: Vec<String> = if kinds.is_empty() {
+            Kind::ALL.iter().map(|k| k.as_str().to_string()).collect()
+        } else {
+            kinds.iter().map(|k| k.as_str().to_string()).collect()
+        };
+        let sql = format!(
+            "SELECT path, file, root, meta, body, 0.0 FROM files
+             WHERE path IN ({}) AND root IN ({}) AND kind IN ({})",
+            placeholders(keys.len()),
+            placeholders(roots.len()),
+            placeholders(kind_list.len())
+        );
+        let args: Vec<&String> = keys.iter().chain(roots).chain(kind_list.iter()).collect();
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), Index::row_to_entry)?;
+        Ok(rows
+            .map(|r| r.map(|(e, _)| e))
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ------------------------------------------------------------ vetores (embeddings)
+
+    /// Memórias das lojas sem vetor do modelo para o texto atual: (chave, hash, texto).
+    pub fn missing_vectors(
+        &self,
+        roots: &[String],
+        model: &str,
+    ) -> Result<Vec<(String, String, String)>> {
+        let sql = format!(
+            "SELECT f.path, f.meta, f.body, v.hash, v.model FROM files f
+             LEFT JOIN vectors v ON v.path = f.path
+             WHERE f.root IN ({})",
+            placeholders(roots.len())
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(roots.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, meta, body, hash, vmodel) = row?;
+            let Ok(meta) = serde_json::from_str::<Meta>(&meta) else {
+                continue;
+            };
+            let text = crate::embed::document_text(&meta.title, &meta.tags, &body);
+            let h = crate::embed::hash(&text);
+            if hash.as_deref() != Some(h.as_str()) || vmodel.as_deref() != Some(model) {
+                out.push((key, h, text));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn put_vector(&self, key: &str, model: &str, hash: &str, v: &[f32]) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO vectors(path, model, hash, vec) VALUES (?1, ?2, ?3, ?4)",
+            params![key, model, hash, crate::embed::to_blob(v)],
+        )?;
+        Ok(())
+    }
+
+    /// Vetores do modelo nas lojas: (chave, vetor).
+    pub fn vectors(&self, roots: &[String], model: &str) -> Result<Vec<(String, Vec<f32>)>> {
+        let sql = format!(
+            "SELECT v.path, v.vec FROM vectors v JOIN files f ON f.path = v.path
+             WHERE v.model = ? AND f.root IN ({})",
+            placeholders(roots.len())
+        );
+        let args: Vec<&str> = std::iter::once(model)
+            .chain(roots.iter().map(String::as_str))
+            .collect();
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                crate::embed::from_blob(&r.get::<_, Vec<u8>>(1)?),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Tira vetores de memórias que não existem mais (ou, com `all`, todos).
+    pub fn prune_vectors(&self, all: bool) -> Result<usize> {
+        let sql = if all {
+            "DELETE FROM vectors"
+        } else {
+            "DELETE FROM vectors WHERE path NOT IN (SELECT path FROM files)"
+        };
+        Ok(self.conn.execute(sql, [])?)
     }
 
     pub fn record_access(&self, ids: &[String], now: DateTime<Utc>) -> Result<()> {

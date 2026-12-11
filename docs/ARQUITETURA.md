@@ -22,7 +22,8 @@
    Nas lojas com git, o histórico guarda o resto.
 3. **Zero LLM.** Captura, busca, junção e manutenção são determinísticas. O modelo decide *o que*
    lembrar; o qmemory decide *se entra* e *quando volta*.
-4. **Local.** Nenhuma chamada de rede. Times compartilham pelo git que já usam.
+4. **Local.** Nenhuma chamada de rede. Times compartilham pelo git que já usam. A busca
+   semântica é opcional, desligada por padrão e só fala com o Ollama desta máquina.
 
 ## Módulos
 
@@ -35,6 +36,7 @@
 | `src/engine.rs` | Escrita com junção, busca com nota, contexto com orçamento, feedback, manutenção |
 | `src/import.rs` | Leitura das fontes de `qmemory import` (CLAUDE.md/AGENTS.md, Claude Code, Obsidian) |
 | `src/session.rs` | Resumo de fim de sessão (transcript do Claude Code) e fila `pending/` |
+| `src/embed.rs` | Busca semântica opcional: cliente do Ollama (só local), vetores, cosseno |
 | `src/mcp.rs` | Servidor MCP (JSON-RPC 2.0 por stdio, uma mensagem por linha) |
 | `src/integrate.rs` | `sync` com git; `install` para Claude Code e Codex |
 | `src/config.rs` | `~/.qmemory/config.toml` |
@@ -80,6 +82,13 @@ por sessão. `pending accept` grava com `remember`: tipo `episodic`, fonte `tool
 - Confiança efetiva = confiança × 0,5^(dias desde a última confirmação / meia-vida) × peso da fonte,
   mais um bônus pequeno pelo uso (até 0,1).
 - `context` enche o orçamento pela nota (≈ 4 caracteres por token) e agrupa por tipo.
+- **Busca semântica (opcional, `[embeddings] enabled`)**: cada memória tem um vetor na tabela
+  `vectors`, preso a um hash de título, etiquetas e corpo (só recalcula o que mudou, em lotes de
+  32, na hora da busca). A relevância vira `(1 − weight)·palavras + weight·sentido`, com o sentido
+  normalizado entre `min_similarity` e a melhor semelhança da consulta; memórias sem palavra em
+  comum entram quando passam do mínimo. Ollama fora do ar: aviso e só palavras. Endereço fora da
+  máquina é recusado sem `allow_remote`. Prefixos de consulta e documento conhecidos para
+  `embeddinggemma` e `nomic-embed-text`.
 - Abaixo de 0,35 de confiança efetiva, a memória vem com `stale: true` / ⚠.
 
 ## Manutenção (`qmemory maintain`)

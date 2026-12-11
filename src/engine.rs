@@ -75,6 +75,9 @@ pub struct Hit {
     pub agent: Option<String>,
     pub score: f64,
     pub relevance: f64,
+    /// Semelhança de sentido com a consulta (só com `[embeddings] enabled`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<f64>,
     pub trust: f64,
     pub confidence: f64,
     pub updated: DateTime<Utc>,
@@ -496,16 +499,64 @@ impl Engine {
     ) -> Result<Vec<Hit>> {
         let now = Utc::now();
         let rc = &self.cfg.recall;
-        let raw = self.index.search(query, &self.roots(only)?, kinds, 300)?;
+        let roots = self.roots(only)?;
+        let mut raw = self.index.search(query, &roots, kinds, 300)?;
         let max_rel = raw.iter().map(|(_, r)| *r).fold(0.0f64, f64::max);
-        let has_query = max_rel > 0.0;
+
+        // Busca semântica (opcional): semelhança de cada memória com a consulta. As que passam
+        // do mínimo entram mesmo sem nenhuma palavra em comum.
+        let ec = &self.cfg.embeddings;
+        let sims = if ec.enabled && !query.trim().is_empty() {
+            match self.semantic(query, &roots) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("qmemory: aviso: {e:#} (seguindo só com a busca por palavras)");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(sims) = &sims {
+            let have: HashSet<&str> = raw.iter().map(|(e, _)| e.key.as_str()).collect();
+            let extra: Vec<String> = sims
+                .iter()
+                .filter(|(k, s)| **s >= ec.min_similarity && !have.contains(k.as_str()))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for e in self.index.by_keys(&extra, &roots, kinds)? {
+                raw.push((e, 0.0));
+            }
+        }
+        let has_query = max_rel > 0.0 || sims.is_some();
+        // A semelhança vale pela posição entre o mínimo e a melhor da consulta (a melhor = 1),
+        // como a relevância por palavras vale pela melhor nota BM25.
+        let floor = ec.min_similarity.clamp(0.0, 0.99);
+        let top_sim = sims
+            .as_ref()
+            .map(|s| s.values().copied().fold(floor, f64::max))
+            .unwrap_or(floor);
         let mut hits: Vec<Hit> = Vec::new();
         for (e, rel) in raw {
             let m = &e.memory;
             if !m.is_active(now) {
                 continue;
             }
-            let relevance = if has_query { rel / max_rel } else { 0.0 };
+            let lexical = if max_rel > 0.0 { rel / max_rel } else { 0.0 };
+            let semantic = sims.as_ref().and_then(|s| s.get(&e.key).copied());
+            let relevance = match (&sims, semantic) {
+                (Some(_), sem) => {
+                    // Cosseno abaixo do mínimo não ajuda; acima, cresce até 1 na melhor.
+                    let sem = if top_sim > floor {
+                        ((sem.unwrap_or(0.0) - floor) / (top_sim - floor)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let w = ec.weight.clamp(0.0, 1.0);
+                    (1.0 - w) * lexical + w * sem
+                }
+                (None, _) => lexical,
+            };
             let access = self.index.access(&m.meta.id)?;
             // Uso conta: memória consultada com frequência ganha um pouco de confiança.
             let boost = (0.03 * (1.0 + access.count as f64).ln()).min(0.1);
@@ -536,6 +587,7 @@ impl Engine {
                 agent: m.meta.agent.clone(),
                 score,
                 relevance,
+                semantic,
                 trust,
                 confidence: conf,
                 updated: m.meta.updated,
@@ -546,6 +598,48 @@ impl Engine {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    /// Semelhança de sentido entre a consulta e cada memória das lojas (chave → cosseno).
+    /// Antes, calcula os vetores que faltam (memórias novas ou mudadas).
+    fn semantic(
+        &self,
+        query: &str,
+        roots: &[String],
+    ) -> Result<std::collections::HashMap<String, f64>> {
+        let emb = crate::embed::Embedder::new(&self.cfg.embeddings)?;
+        self.embed_missing(&emb, roots)?;
+        let q = emb.query(query)?;
+        Ok(self
+            .index
+            .vectors(roots, &emb.model)?
+            .into_iter()
+            .map(|(k, v)| (k, crate::embed::cosine(&q, &v)))
+            .collect())
+    }
+
+    /// Calcula os vetores que faltam nas lojas. Devolve quantos calculou.
+    fn embed_missing(&self, emb: &crate::embed::Embedder, roots: &[String]) -> Result<usize> {
+        let missing = self.index.missing_vectors(roots, &emb.model)?;
+        for batch in missing.chunks(crate::embed::BATCH) {
+            let texts: Vec<String> = batch.iter().map(|(_, _, t)| t.clone()).collect();
+            let vecs = emb.documents(&texts)?;
+            for ((key, hash, _), v) in batch.iter().zip(vecs) {
+                self.index.put_vector(key, &emb.model, hash, &v)?;
+            }
+        }
+        Ok(missing.len())
+    }
+
+    /// `qmemory embed`: calcula os vetores de todas as lojas visíveis (com `rebuild`, do zero).
+    /// Devolve (calculados agora, total com vetor).
+    pub fn embed_all(&self, rebuild: bool) -> Result<(usize, usize)> {
+        let emb = crate::embed::Embedder::new(&self.cfg.embeddings)?;
+        self.index.prune_vectors(rebuild)?;
+        let roots = self.roots(None)?;
+        let n = self.embed_missing(&emb, &roots)?;
+        let total = self.index.vectors(&roots, &emb.model)?.len();
+        Ok((n, total))
     }
 
     /// Marca as memórias como usadas (alimenta a retenção por uso).

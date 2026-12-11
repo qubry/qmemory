@@ -32,6 +32,7 @@ próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents o
 - **Para times.** A memória do projeto mora em `.qmemory/` e vai junto com o código. A memória do
   time é um repositório git próprio, sincronizado com `qmemory sync`.
 - **Zero LLM, zero nuvem, zero telemetria.** Um binário em Rust. Nenhuma chamada de rede.
+  Busca semântica opcional com embeddings locais (Ollama), desligada por padrão.
 
 ## Instalação
 

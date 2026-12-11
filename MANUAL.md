@@ -120,6 +120,29 @@ A nota de cada memória combina relevância (55%), confiança (25%), recência (
 (10%). O `context` enche o orçamento de tokens pela nota e agrupa por tipo. Memórias antigas ou de
 baixa confiança aparecem com **⚠ conferir**.
 
+### Busca semântica (opcional)
+
+Por padrão a busca é por palavras: "como colocar no ar" não acha "rode make deploy". Com
+embeddings locais, ela passa a achar também pelo sentido. Fica desligada até você ligar, e o texto
+das memórias nunca sai da sua máquina.
+
+```sh
+brew install ollama && ollama serve        # em outro terminal (ou o app do Ollama)
+ollama pull embeddinggemma                 # modelo multilíngue, ~600 MB
+qmemory embed --on                         # liga e calcula os vetores
+qmemory recall como colocar no ar          # agora acha o deploy
+qmemory embed --off                        # desliga
+```
+
+- Memória nova ou editada ganha vetor sozinha na próxima busca; `qmemory embed --rebuild` refaz
+  todos (ao trocar de modelo, por exemplo: `qmemory embed --model nomic-embed-text --rebuild`).
+- A relevância mistura palavras e sentido meio a meio (`weight`). Uma memória entra só pelo
+  sentido quando a semelhança passa de `min_similarity` (padrão 0,3).
+- Se o Ollama estiver fora do ar, a busca avisa e segue só por palavras.
+- Só aceita endereço desta máquina (`127.0.0.1`, `localhost`, `::1`). Outro endereço exige
+  `allow_remote = true`, e aí o texto das memórias sai do computador.
+- No `--json`, o campo `semantic` mostra a semelhança de cada resultado.
+
 ## 6. Conferir, corrigir e esquecer
 
 ```sh
@@ -352,6 +375,13 @@ stale_below = 0.35        # abaixo disso, ⚠ conferir
 archive_below = 0.1
 archive_idle_days = 90
 
+[embeddings]              # busca semântica (qmemory embed --on)
+enabled = false
+url = "http://127.0.0.1:11434"
+model = "embeddinggemma"
+weight = 0.5              # peso do sentido na relevância (o resto é palavra)
+min_similarity = 0.3      # mínimo para entrar só pelo sentido
+
 [session]
 auto_accept = false       # true: o resumo de fim de sessão vira memória sem perguntar
 min_files = 1             # menos arquivos alterados que isto (e < 3 comandos): sem resumo
@@ -408,6 +438,7 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `mcp` | Servidor MCP por stdio |
 | `install claude\|codex [--apply]` | Liga aos agentes |
 | `stats` | Números por loja e tipo |
+| `embed [--on\|--off] [--model M] [--rebuild]` | Busca semântica opcional (Ollama local) |
 | `reindex` | Refaz o índice a partir dos arquivos |
 
 Os comandos de importação aceitam também `--scope`, `--dry-run` e `--json`.

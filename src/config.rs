@@ -12,6 +12,7 @@ pub struct Config {
     pub recall: RecallCfg,
     pub maintenance: Maintenance,
     pub session: SessionCfg,
+    pub embeddings: EmbeddingsCfg,
     #[serde(rename = "team", skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamCfg>,
     /// Cofres do Obsidian lidos no lugar, sem cópia (`qmemory vault add`).
@@ -149,6 +150,47 @@ impl Default for SessionCfg {
         SessionCfg {
             auto_accept: false,
             min_files: 1,
+        }
+    }
+}
+
+/// Busca semântica opcional com embeddings locais (Ollama). Desligada por padrão.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingsCfg {
+    pub enabled: bool,
+    /// Endereço do Ollama. Só desta máquina, a não ser com `allow_remote`.
+    pub url: String,
+    pub model: String,
+    /// Peso da semelhança semântica na relevância (o resto é a busca por palavras).
+    pub weight: f64,
+    /// Cosseno mínimo para uma memória entrar só pelo sentido, sem nenhuma palavra em comum.
+    pub min_similarity: f64,
+    /// Permite um endereço fora desta máquina (o texto das memórias sai do computador).
+    pub allow_remote: bool,
+    pub timeout_secs: u64,
+    /// Prefixos do modelo. Sem eles, valem os conhecidos: embeddinggemma
+    /// (`task: search result | query: ` / `title: none | text: `) e nomic-embed-text
+    /// (`search_query: ` / `search_document: `).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_prefix: Option<String>,
+}
+
+impl Default for EmbeddingsCfg {
+    fn default() -> Self {
+        EmbeddingsCfg {
+            enabled: false,
+            url: "http://127.0.0.1:11434".into(),
+            // Multilíngue e pequeno (~600 MB): separa bem textos em português.
+            model: "embeddinggemma".into(),
+            weight: 0.5,
+            min_similarity: 0.3,
+            allow_remote: false,
+            timeout_secs: 30,
+            query_prefix: None,
+            document_prefix: None,
         }
     }
 }
