@@ -1,6 +1,6 @@
 {
   "name": "qmemory",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Memória persistente para agentes: servidor MCP do qmemory, contexto no início da sessão e sugestão de resumo no fim. Precisa do binário qmemory instalado.",
   "author": {
     "name": "Qubry",

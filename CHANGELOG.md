@@ -1,5 +1,29 @@
 # Novidades
 
+## 0.3.0 — 2026-12-18
+
+- `qmemory install` liga também Claude Desktop, Cursor, Gemini CLI, GitHub Copilot (CLI e VS Code),
+  OpenCode e Zed. Só acrescenta o servidor MCP, preserva o resto do arquivo (cópia
+  `.bak-qmemory`) e não mexe em arquivo com comentários (mostra o trecho para colar à mão).
+- Plugin do Claude Code: `claude plugin marketplace add qubry/qmemory` e
+  `claude plugin install qmemory@qubry` trazem o MCP e os hooks de início e fim de sessão. O
+  binário continua instalado à parte. Use o plugin ou o `install claude`, não os dois.
+- A busca traz as memórias ligadas aos melhores resultados (`causes`, `fixes`, `relates`), que
+  herdam metade da relevância de quem as trouxe e vêm com `↳ ligada a` (campo `via` no JSON):
+  quem acha o incidente acha também a correção. `[recall] relation_weight` (0 desliga).
+- `qmemory eval`: avaliação da busca com um corpus fixo e consultas com resposta esperada
+  (`evals/`), com data fixa e linha de base checada no `cargo test`.
+- `.qmemoryignore` na raiz do repositório, no jeito do `.gitignore`: tira caminhos do resumo de
+  fim de sessão e o porteiro recusa gravação de agente, ferramenta ou importação que cite um
+  deles. `*` sozinho desliga o resumo no repositório.
+- `qmemory doctor`: confere configuração, lojas, arquivos com frontmatter inválido, índice,
+  `.qmemoryignore` e agentes, avisando quando o caminho do binário configurado num agente sumiu
+  (por exemplo, depois de um upgrade).
+- `qmemory backup` e `qmemory restore`: `.tar.gz` com memórias e configuração (sem o índice);
+  o restore só acrescenta o que falta, nunca sobrescreve, e recusa arquivos com caminhos
+  estranhos ou links.
+- `qmemory uninstall [AGENTE]`: tira o qmemory dos agentes (MCP e hooks), sem tocar na memória.
+
 ## 0.2.0 — 2026-12-11
 
 - Binários prontos nas Releases (macOS arm64 e x86_64, Linux x86_64 e arm64) com `SHA256SUMS`;

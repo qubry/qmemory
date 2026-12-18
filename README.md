@@ -47,7 +47,7 @@ brew install qubry/tap/qmemory
 Ou com o Rust 1.88 ou mais novo:
 
 ```sh
-cargo install --git https://github.com/qubry/qmemory --tag v0.2.0
+cargo install --git https://github.com/qubry/qmemory --tag v0.3.0
 ```
 
 Ou baixe o binário pronto (macOS Apple Silicon e Intel, Linux x86_64 e arm64) nas
