@@ -229,6 +229,8 @@ A qualidade da busca é medida com um corpus fixo e consultas com resposta esper
   chegar ao disco.
 - Pelo MCP o agente grava como `agent` ou `tool`, com confiança no máximo 0,85. Só uma pessoa,
   pela linha de comando ou pelo `feedback`, leva uma memória além disso.
+- Um `.qmemoryignore` na raiz do repositório (no jeito do `.gitignore`) tira caminhos do resumo
+  de sessão e impede que agentes gravem memória citando esses caminhos.
 - Nada sai da sua máquina. O `sync` usa o seu git e os seus remotos.
 
 Encontrou um problema de segurança? Fale direto com o autor em [edgo.app.br](https://edgo.app.br),

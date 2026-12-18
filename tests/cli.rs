@@ -1784,3 +1784,62 @@ fn claude_plugin_files_are_consistent() {
         );
     }
 }
+
+#[test]
+fn qmemoryignore_filters_session_and_blocks_agents() {
+    let e = Env::new();
+    let proj = e.proj.to_str().unwrap().to_string();
+    std::fs::write(
+        e.proj.join(".qmemoryignore"),
+        "# dados de clientes\nclientes/\n.env\n",
+    )
+    .unwrap();
+    let transcript = e.proj.parent().unwrap().join("sessao.jsonl");
+    let lines = [
+        format!(
+            r#"{{"type":"user","cwd":"{proj}","sessionId":"s1","timestamp":"2026-12-11T10:00:00Z","message":{{"role":"user","content":"corrige o contrato em clientes/acme.md"}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-11T10:20:00Z","message":{{"content":[{{"type":"tool_use","name":"Edit","input":{{"file_path":"{proj}/clientes/acme.md"}}}},{{"type":"tool_use","name":"Edit","input":{{"file_path":"{proj}/src/app.ts"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"cp .env.example .env"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"pnpm build"}}}}]}}}}"#
+        ),
+    ];
+    std::fs::write(&transcript, lines.join("\n")).unwrap();
+    e.ok(&["session-end", "--transcript", transcript.to_str().unwrap()]);
+    let pending: serde_json::Value =
+        serde_json::from_str(&e.ok(&["pending", "list", "--json"])).unwrap();
+    let body = pending[0]["body"].as_str().unwrap();
+    assert!(
+        !body.contains("clientes") && !body.contains(".env"),
+        "{body}"
+    );
+    assert!(
+        body.contains("src/app.ts") && body.contains("pnpm build"),
+        "{body}"
+    );
+    assert!(body.contains("3 item(ns) omitido(s)"), "{body}");
+
+    // Agente não grava memória que cite caminho excluído; a pessoa, pela linha de comando, sim.
+    let out = e.run(&[
+        "remember",
+        "O contrato em clientes/acme.md vence em março",
+        "--source",
+        "agent",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("qmemoryignore"));
+    let ok = e.remember(&["O contrato em clientes/acme.md vence em março"]);
+    assert_eq!(ok["outcome"], "admitted", "{ok}");
+
+    // `*` sozinho: nada de resumo neste repositório.
+    std::fs::write(e.proj.join(".qmemoryignore"), "*\n").unwrap();
+    e.ok(&[
+        "pending",
+        "reject",
+        &pending[0]["id"].as_str().unwrap()[..10],
+    ]);
+    let out = e.ok(&["session-end", "--transcript", transcript.to_str().unwrap()]);
+    assert!(out.contains("exclui tudo"), "{out}");
+    let pending: serde_json::Value =
+        serde_json::from_str(&e.ok(&["pending", "list", "--json"])).unwrap();
+    assert!(pending.as_array().unwrap().is_empty());
+}

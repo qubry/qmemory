@@ -29,7 +29,7 @@
 - [x] Comandos de operação: `doctor` (lojas, arquivos inválidos, índice, caminho do binário em cada agente), `backup`/`restore` (tar do sistema; restore só acrescenta), `uninstall` (18/12/2026). `status` não entrou: `stats` e `doctor` cobrem
 - [x] Plugin do Claude Code: marketplace `qubry` neste repositório (`.claude-plugin/marketplace.json`), plugin em `plugins/qmemory` com MCP e hooks por um script que acha o binário; validado com `claude plugin validate --strict` (18/12/2026). Falta testar a instalação pelo GitHub
 - [ ] ⏸ Plugin do Codex. **Esperando a doc** (18/12/2026): não há comando de linha de comando confirmado para instalar plugin, nem formato confirmado de MCP por stdio dentro de plugin, e hooks de plugin só rodam no app desktop. O `install codex` segue valendo
-- [ ] Exclusão de caminhos por repositório (lista de exclusão ou de permissão) no `session-end` e no porteiro
+- [x] Exclusão de caminhos por repositório: `.qmemoryignore` no jeito do `.gitignore` (`!` reinclui, `*` sozinho desliga), filtra o `session-end` e recusa gravação de agente/ferramenta/importação que cite caminho excluído; `doctor` mostra (18/12/2026)
 - [ ] ⏸ Índice no QDBLite quando ele for público e tiver busca de texto. **Bloqueado** (11/12/2026): o QDBLite ainda é privado e não tem busca de texto; o SQLite FTS5 segue como índice. Retomar quando os dois mudarem.
 
 ## Depois

@@ -18,6 +18,8 @@ pub struct Engine {
     pub stores: Vec<Store>,
     pub index: Index,
     pub author: String,
+    /// `.qmemoryignore` do repositório da pasta atual.
+    pub ignore: Option<crate::capture::Ignore>,
 }
 
 /// Pedido de escrita.
@@ -189,6 +191,7 @@ impl Engine {
             stores,
             index,
             author,
+            ignore: crate::capture::Ignore::load(cwd)?,
         })
     }
 
@@ -283,6 +286,19 @@ impl Engine {
                 title = Some(t2);
                 redacted += n2;
             }
+        }
+
+        // Caminhos do `.qmemoryignore`: agente, ferramenta e importação não gravam o que cita
+        // um deles. Quem grava como `user` escolheu de propósito.
+        if w.source != Source::User
+            && let Some(ig) = &self.ignore
+            && let Some(p) = ig
+                .mentions(&body)
+                .or_else(|| title.as_deref().and_then(|t| ig.mentions(t)))
+        {
+            return Ok(Outcome::Rejected {
+                reason: format!("cita {p}, que o {} exclui", crate::capture::FILE),
+            });
         }
 
         // 2. Portão: importância e confiança (a confiança padrão vem da fonte).

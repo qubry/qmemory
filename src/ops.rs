@@ -128,6 +128,16 @@ pub fn doctor(cwd: &Path) -> Result<()> {
             }
         }
 
+        match crate::capture::Ignore::load(cwd) {
+            Ok(Some(ig)) if ig.everything() => r.info(format!(
+                "{}: exclui o repositório inteiro (sem resumo de sessão)",
+                ig.path().display()
+            )),
+            Ok(Some(ig)) => r.ok(format!("{}: {} regra(s)", ig.path().display(), ig.rules())),
+            Ok(None) => {}
+            Err(e) => r.err(format!("{e:#}")),
+        }
+
         match Engine::open_at(home.clone(), cwd) {
             Ok(eng) => {
                 let n = eng.list(&[], None, usize::MAX)?.len();

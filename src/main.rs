@@ -1,5 +1,6 @@
 //! qmemory: memória para IA, agentes e times. Da família Qubry.
 
+mod capture;
 mod config;
 mod embed;
 mod engine;
@@ -1185,7 +1186,20 @@ fn cmd_session_end(cwd: &std::path::Path, transcript: Option<PathBuf>, hook: boo
     };
     let home = config::home()?;
     let cfg = config::Config::load(&home)?;
-    let d = session::digest(&config::expand(&transcript))?;
+    let mut d = session::digest(&config::expand(&transcript))?;
+    let repo = d.cwd.clone().unwrap_or_else(|| session_cwd.clone());
+    if let Some(ig) = capture::Ignore::load(&repo)? {
+        if ig.everything() {
+            if !hook {
+                println!(
+                    "O {} deste repositório exclui tudo: sem resumo.",
+                    capture::FILE
+                );
+            }
+            return Ok(());
+        }
+        session::filter(&mut d, &ig);
+    }
     let Some(p) = session::suggest(&d, &session_cwd, cfg.session.min_files) else {
         if !hook {
             println!("Sessão sem alterações que valham um resumo.");

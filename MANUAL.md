@@ -361,6 +361,32 @@ sessões (decisão, preferência, receita), memory_remember; memória com ⚠, c
 memory_feedback.
 ```
 
+### Caminhos que nunca entram: `.qmemoryignore`
+
+Um `.qmemoryignore` na raiz do repositório lista caminhos que nunca entram na memória, no jeito do
+`.gitignore`: um padrão por linha, `#` para comentário, `/` no fim para pasta, `/` no começo para
+ancorar na raiz, `*`, `?` e `**`, e `!` para trazer de volta (vale a última regra que casar).
+Como é versionado, vale para o time todo.
+
+```gitignore
+# dados de clientes e segredos
+clientes/
+*.csv
+.env
+/config/prod.toml
+```
+
+- **Resumo de fim de sessão:** saem os arquivos excluídos, os comandos que citam um caminho
+  excluído e o pedido inicial, se citar um. O resumo diz quantos itens foram omitidos.
+- **Porteiro:** memória gravada por agente, ferramenta ou importação que cite um caminho excluído
+  é recusada. O que você grava como `user`, pela linha de comando, passa: foi escolha sua.
+- **Lista do que é permitido:** `*` e depois `!src/**` deixa entrar só o que está em `src/`.
+- **Repositório inteiro fora:** um `*` sozinho desliga o resumo de sessão ali.
+
+A busca por caminhos no texto olha palavras com cara de caminho (com `/`, começando com `.` ou com
+extensão): um nome solto como "clientes" numa frase não é bloqueado. `qmemory doctor` mostra se o
+arquivo foi lido e quantas regras tem.
+
 ### Painel: ver, editar e conferir
 
 ```sh

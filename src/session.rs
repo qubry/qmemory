@@ -33,6 +33,8 @@ pub struct Digest {
     pub commands: Vec<String>,
     pub started: Option<DateTime<Utc>>,
     pub ended: Option<DateTime<Utc>>,
+    /// Itens tirados pelo `.qmemoryignore`.
+    pub omitted: usize,
 }
 
 /// Uma sugestão de memória esperando aceite.
@@ -131,6 +133,28 @@ pub fn digest(path: &Path) -> Result<Digest> {
         }
     }
     Ok(d)
+}
+
+/// Tira do resumo o que o `.qmemoryignore` exclui: arquivos, comandos que citam um caminho
+/// excluído e o pedido inicial, se citar um. Devolve quantos itens saíram.
+pub fn filter(d: &mut Digest, ig: &crate::capture::Ignore) -> usize {
+    let before = d.files.len() + d.commands.len();
+    d.files.retain(|f| !ig.excludes(f));
+    d.commands.retain(|c| ig.mentions(c).is_none());
+    let mut n = before - d.files.len() - d.commands.len();
+    if d.first_prompt
+        .as_deref()
+        .is_some_and(|p| ig.mentions(p).is_some())
+    {
+        d.first_prompt = None;
+        n += 1;
+    }
+    if d.title.as_deref().is_some_and(|t| ig.mentions(t).is_some()) {
+        d.title = None;
+        n += 1;
+    }
+    d.omitted += n;
+    n
 }
 
 /// Programas que só leem ou mostram: um comando feito só deles não diz o que a sessão fez.
@@ -328,6 +352,13 @@ pub fn suggest(d: &Digest, fallback_cwd: &Path, min_files: usize) -> Option<Pend
         if d.commands.len() > MAX_COMMANDS {
             body.push_str(&format!("- … e mais {}\n", d.commands.len() - MAX_COMMANDS));
         }
+    }
+    if d.omitted > 0 {
+        body.push_str(&format!(
+            "\n({} item(ns) omitido(s) pelo {}.)\n",
+            d.omitted,
+            crate::capture::FILE
+        ));
     }
     Some(Pending {
         id: ulid::Ulid::generate().to_string(),
