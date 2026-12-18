@@ -25,7 +25,7 @@
 - [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
 - [x] Mais agentes no `install`: Claude Desktop, Cursor, Gemini CLI, Copilot (CLI e VS Code), OpenCode, Zed; só MCP, preserva o arquivo, não mexe em JSONC (18/12/2026). Cursor e caminho do Zed sem confirmação na doc oficial; não testado nos agentes reais
 - [x] Avaliação de recuperação: `qmemory eval`, corpus fictício em `evals/` (41 memórias, 30 consultas), data fixa, linha de base checada no `cargo test`; geral top1 0,77 · MRR 0,81, sinônimos 0,10 (18/12/2026). Próximo: aumentar o corpus com distrações parecidas
-- [ ] Usar as relações na busca: trazer vizinhos no grafo dos melhores resultados (fusão tipo RRF), medido pela avaliação
+- [x] Usar as relações na busca: as 5 melhores trazem as ligadas por `causes`/`fixes`/`relates`, que herdam `relation_weight` (0,5) da relevância; campo `via` (18/12/2026). Eval: geral recall@5 0,824 → 0,882, relações 0,625 → 1,000 (consultas escritas junto, otimista)
 - [ ] Comandos de operação: `doctor`, `status`, `backup`/`restore`, `uninstall`
 - [ ] Plugin no marketplace do Claude Code e do Codex
 - [ ] Exclusão de caminhos por repositório (lista de exclusão ou de permissão) no `session-end` e no porteiro

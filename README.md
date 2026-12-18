@@ -201,6 +201,9 @@ nota = 0,55 × relevância (BM25)  +  0,25 × confiança  +  0,10 × recência  
 confiança = confiança gravada × 0,5^(idade / meia-vida do tipo) × peso da fonte
 ```
 
+As 5 melhores respostas trazem junto as memórias ligadas a elas (`causes`, `fixes`, `relates`),
+que herdam metade da relevância de quem as trouxe: quem acha o incidente acha também a correção.
+
 Meia-vida: working 1 dia, episodic 30, semantic 180, procedural 365. Peso da fonte: user 1,0,
 agent 0,75, tool 0,65, import 0,55. Pesos e limites ficam em `~/.qmemory/config.toml`; veja
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).

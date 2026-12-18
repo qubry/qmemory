@@ -1532,3 +1532,52 @@ fn retrieval_eval_does_not_regress() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn recall_brings_related_memories() {
+    let e = Env::new();
+    let inc = e.remember(&["Incidente: o worker de faturas travou na madrugada"]);
+    let inc_id = inc["id"].as_str().unwrap().to_string();
+    let fix = e.remember(&["Aumentar o limite de conexões do pool para 50"]);
+    let fix_id = fix["id"].as_str().unwrap().to_string();
+    let other = e.remember(&["Sem relação: o logotipo fica na pasta public"]);
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let recall = |q: &str| -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(&e.ok(&["recall", q, "--json"]))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+
+    // Sem relação, a correção não tem nenhuma palavra da consulta.
+    assert!(
+        recall("worker faturas")
+            .iter()
+            .all(|h| h["id"] != fix_id.as_str())
+    );
+
+    e.ok(&["relate", &fix_id[..10], "fixes", &inc_id[..10]]);
+    e.ok(&["relate", &other_id[..10], "contradicts", &inc_id[..10]]);
+    let hits = recall("worker faturas");
+    assert_eq!(hits[0]["id"], inc_id.as_str());
+    let f = hits
+        .iter()
+        .find(|h| h["id"] == fix_id.as_str())
+        .expect("a correção vem pela relação");
+    assert_eq!(f["via"], inc_id.as_str());
+    // `contradicts` vira aviso, não traz a outra memória.
+    assert!(hits.iter().all(|h| h["id"] != other_id.as_str()));
+
+    // Com relation_weight = 0, nada vem pela relação.
+    std::fs::write(
+        e.home.join("config.toml"),
+        "[recall]\nrelation_weight = 0.0\n",
+    )
+    .unwrap();
+    assert!(
+        recall("worker faturas")
+            .iter()
+            .all(|h| h["id"] != fix_id.as_str())
+    );
+}

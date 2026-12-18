@@ -155,6 +155,7 @@ weight_trust = 0.25
 weight_recency = 0.10
 weight_importance = 0.10
 stale_below = 0.35
+relation_weight = 0.5
 
 [maintenance]
 archive_below = 0.1

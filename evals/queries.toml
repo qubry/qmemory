@@ -182,3 +182,26 @@ q = "incidente"
 kinds = ["episodic"]
 expect = ["Incidente: fila de e-mails parada em 12/11", "Incidente: cobrança em dobro em 03/09"]
 category = "filtro"
+
+# ---------------------------------------------------------------- relações
+# A segunda memória esperada não tem nenhuma palavra da consulta: só chega pela relação.
+
+[[query]]
+q = "worker de e-mails parou"
+expect = ["Incidente: fila de e-mails parada em 12/11", "Redis usa allkeys-lru"]
+category = "relacoes"
+
+[[query]]
+q = "pedidos estornados"
+expect = ["Incidente: cobrança em dobro em 03/09", "Pagamentos usam idempotency key"]
+category = "relacoes"
+
+[[query]]
+q = "checkout falha às vezes"
+expect = ["Testes instáveis do checkout", "Mock de pagamento com respostas em sequência"]
+category = "relacoes"
+
+[[query]]
+q = "refatoração do carrinho"
+expect = ["Sessão: refatoração do carrinho", "Frete calculado pelos Correios e por transportadora"]
+category = "relacoes"

@@ -107,6 +107,9 @@ pub struct RecallCfg {
     pub weight_importance: f64,
     /// Abaixo desta confiança efetiva a memória vem marcada para conferir.
     pub stale_below: f64,
+    /// Fração da relevância que uma memória ligada (`causes`, `fixes`, `relates`) herda de um
+    /// dos melhores resultados. 0 desliga.
+    pub relation_weight: f64,
 }
 
 impl Default for RecallCfg {
@@ -119,6 +122,7 @@ impl Default for RecallCfg {
             weight_recency: 0.10,
             weight_importance: 0.10,
             stale_below: 0.35,
+            relation_weight: 0.5,
         }
     }
 }

@@ -668,7 +668,10 @@ fn run(cli: Cli) -> Result<()> {
                 println!("Nada encontrado.");
             }
             for h in hits {
-                let warn = if h.stale { " ⚠ conferir" } else { "" };
+                let mut warn = if h.stale { " ⚠ conferir" } else { "" }.to_string();
+                if let Some(via) = &h.via {
+                    warn.push_str(&format!(" ↳ ligada a {}", &via[..via.len().min(10)]));
+                }
                 println!(
                     "{} {:.2}  {}  [{} · {} · {} · conf {:.2}]{}",
                     &h.id[..10],

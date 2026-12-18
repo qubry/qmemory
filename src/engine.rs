@@ -95,6 +95,9 @@ pub enum Outcome {
     Rejected { reason: String },
 }
 
+/// Quantos dos melhores resultados trazem as memórias ligadas a eles.
+const RELATION_SEEDS: usize = 5;
+
 /// Uma memória com a nota da busca.
 #[derive(Clone, Debug, Serialize)]
 pub struct Hit {
@@ -121,6 +124,9 @@ pub struct Hit {
     /// Relações com outras memórias, nas duas direções.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<HitRelation>,
+    /// Id da memória que trouxe esta pela relação (quando não veio pelas palavras).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     pub path: PathBuf,
 }
 
@@ -842,48 +848,115 @@ impl Engine {
                 }
                 (None, _) => lexical,
             };
-            let access = self.index.access(&m.meta.id)?;
-            // Uso conta: memória consultada com frequência ganha um pouco de confiança.
-            let boost = (0.03 * (1.0 + access.count as f64).ln()).min(0.1);
-            let conf = (self.confidence_of(&e, now) + boost).min(1.0);
-            let trust = conf * m.meta.source.rank();
-            let age_days = (now - m.meta.updated).num_seconds().max(0) as f64 / 86_400.0;
-            let recency = 0.5f64.powf(age_days / 30.0);
-            let score = if has_query {
-                rc.weight_relevance * relevance
-                    + rc.weight_trust * trust
-                    + rc.weight_recency * recency
-                    + rc.weight_importance * m.meta.importance
-            } else {
-                0.5 * trust + 0.2 * recency + 0.3 * m.meta.importance
-            };
-            if has_query && score < rc.min_score {
+            let hit = self.make_hit(&e, now, relevance, semantic, has_query)?;
+            if has_query && hit.score < rc.min_score {
                 continue;
             }
-            hits.push(Hit {
-                id: m.meta.id.clone(),
-                store: self.store_name(&e.root),
-                kind: m.meta.kind,
-                title: m.meta.title.clone(),
-                body: m.body.clone(),
-                tags: m.meta.tags.clone(),
-                source: m.meta.source,
-                author: m.meta.author.clone(),
-                agent: m.meta.agent.clone(),
-                score,
-                relevance,
-                semantic,
-                trust,
-                confidence: conf,
-                updated: m.meta.updated,
-                stale: conf < rc.stale_below,
-                relations: self.relations_of(&m.meta.id)?,
-                path: e.path.clone(),
-            });
+            hits.push(hit);
+        }
+        if has_query && rc.relation_weight > 0.0 {
+            self.expand_relations(&mut hits, now, &roots, kinds)?;
         }
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    /// Nota e dados de uma memória achada na busca.
+    fn make_hit(
+        &self,
+        e: &Entry,
+        now: DateTime<Utc>,
+        relevance: f64,
+        semantic: Option<f64>,
+        has_query: bool,
+    ) -> Result<Hit> {
+        let rc = &self.cfg.recall;
+        let m = &e.memory;
+        let access = self.index.access(&m.meta.id)?;
+        // Uso conta: memória consultada com frequência ganha um pouco de confiança.
+        let boost = (0.03 * (1.0 + access.count as f64).ln()).min(0.1);
+        let conf = (self.confidence_of(e, now) + boost).min(1.0);
+        let trust = conf * m.meta.source.rank();
+        let age_days = (now - m.meta.updated).num_seconds().max(0) as f64 / 86_400.0;
+        let recency = 0.5f64.powf(age_days / 30.0);
+        let score = if has_query {
+            rc.weight_relevance * relevance
+                + rc.weight_trust * trust
+                + rc.weight_recency * recency
+                + rc.weight_importance * m.meta.importance
+        } else {
+            0.5 * trust + 0.2 * recency + 0.3 * m.meta.importance
+        };
+        Ok(Hit {
+            id: m.meta.id.clone(),
+            store: self.store_name(&e.root),
+            kind: m.meta.kind,
+            title: m.meta.title.clone(),
+            body: m.body.clone(),
+            tags: m.meta.tags.clone(),
+            source: m.meta.source,
+            author: m.meta.author.clone(),
+            agent: m.meta.agent.clone(),
+            score,
+            relevance,
+            semantic,
+            trust,
+            confidence: conf,
+            updated: m.meta.updated,
+            stale: conf < rc.stale_below,
+            relations: self.relations_of(&m.meta.id)?,
+            via: None,
+            path: e.path.clone(),
+        })
+    }
+
+    /// Traz as memórias ligadas aos melhores resultados (`causes`, `fixes`, `relates`, nas duas
+    /// direções; `contradicts` fica de fora, porque já vira aviso). A ligada herda parte da
+    /// relevância de quem a trouxe (`relation_weight`); se já estava no resultado com
+    /// relevância menor, sobe. Um passo só, a partir das `RELATION_SEEDS` primeiras.
+    fn expand_relations(
+        &self,
+        hits: &mut Vec<Hit>,
+        now: DateTime<Utc>,
+        roots: &[String],
+        kinds: &[Kind],
+    ) -> Result<()> {
+        let rc = &self.cfg.recall;
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let seeds: Vec<(String, f64, Vec<HitRelation>)> = hits
+            .iter()
+            .take(RELATION_SEEDS)
+            .map(|h| (h.id.clone(), h.relevance, h.relations.clone()))
+            .collect();
+        for (seed, seed_relevance, rels) in seeds {
+            let inherited = rc.relation_weight.clamp(0.0, 1.0) * seed_relevance;
+            for r in rels.iter().filter(|r| r.rel != Rel::Contradicts) {
+                let old = hits.iter().position(|h| h.id == r.id);
+                if old.is_some_and(|i| hits[i].relevance >= inherited) {
+                    continue;
+                }
+                let Some(e) = self.index.by_id(&r.id, roots)?.into_iter().next() else {
+                    continue;
+                };
+                if !e.memory.is_active(now)
+                    || (!kinds.is_empty() && !kinds.contains(&e.memory.meta.kind))
+                {
+                    continue;
+                }
+                let semantic = old.and_then(|i| hits[i].semantic);
+                let mut h = self.make_hit(&e, now, inherited, semantic, true)?;
+                if h.score < rc.min_score {
+                    continue;
+                }
+                h.via = Some(seed.clone());
+                if let Some(i) = old {
+                    hits.remove(i);
+                }
+                hits.push(h);
+            }
+        }
+        Ok(())
     }
 
     /// Semelhança de sentido entre a consulta e cada memória das lojas (chave → cosseno).

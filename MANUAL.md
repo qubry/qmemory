@@ -168,6 +168,13 @@ qmemory relate 01M9HK0P contradicts 01M9HK0R --remove
 qmemory show 01M9HK0N                            # mostra as relações das duas pontas
 ```
 
+**Relações na busca.** As 5 melhores respostas de uma busca trazem junto as memórias ligadas a
+elas por `causes`, `fixes` ou `relates`, nas duas direções. Assim, quem acha o incidente acha
+também a correção, mesmo que ela não tenha nenhuma palavra da consulta. A memória ligada herda
+metade da relevância de quem a trouxe (`relation_weight` em `[recall]`; 0 desliga) e aparece com
+`↳ ligada a <id>` no `recall` e com o campo `via` no JSON. `contradicts` não traz nada: vira o
+aviso ⚡.
+
 **Aviso de contradição.** Ao gravar, o qmemory procura memórias parecidas que digam o contrário:
 uma nega e a outra afirma ("usa pnpm" × "não usa pnpm"), palavras opostas ("sempre" × "nunca",
 "ligado" × "desligado") ou números diferentes ("Postgres 16" × "Postgres 15"). Sem LLM, então é
@@ -464,6 +471,7 @@ merge_similarity = 0.75   # a partir daqui, escrita nova se junta à existente
 [recall]
 budget_tokens = 1500      # orçamento padrão do context
 stale_below = 0.35        # abaixo disso, ⚠ conferir
+relation_weight = 0.5     # quanto da relevância a memória ligada herda (0 desliga)
 
 [maintenance]
 archive_below = 0.1
