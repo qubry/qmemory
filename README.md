@@ -228,11 +228,6 @@ sem abrir issue pública.
 O qmemory é o primeiro projeto de código aberto da [Qubry](https://qubry.dev), ao lado do QStudio,
 QAgents, QTerminal, QCountCode e QDBLite.
 
-Inspirado no [ai-memory](https://github.com/akitaonrails/ai-memory) de Fabio Akita (Markdown como
-fonte da verdade, índice derivado, memória para times) e na anatomia de sistemas de memória
-(gatilhos de escrita → quatro tipos → orçamento por confiança e recência → porteiro → manutenção).
-Nenhum código foi copiado.
-
 ## English
 
 **qmemory** is persistent memory for AI agents and teams: one Rust binary, Markdown files as the
