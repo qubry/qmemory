@@ -27,7 +27,8 @@
 - [x] Avaliação de recuperação: `qmemory eval`, corpus fictício em `evals/` (41 memórias, 30 consultas), data fixa, linha de base checada no `cargo test`; geral top1 0,77 · MRR 0,81, sinônimos 0,10 (18/12/2026). Próximo: aumentar o corpus com distrações parecidas
 - [x] Usar as relações na busca: as 5 melhores trazem as ligadas por `causes`/`fixes`/`relates`, que herdam `relation_weight` (0,5) da relevância; campo `via` (18/12/2026). Eval: geral recall@5 0,824 → 0,882, relações 0,625 → 1,000 (consultas escritas junto, otimista)
 - [x] Comandos de operação: `doctor` (lojas, arquivos inválidos, índice, caminho do binário em cada agente), `backup`/`restore` (tar do sistema; restore só acrescenta), `uninstall` (18/12/2026). `status` não entrou: `stats` e `doctor` cobrem
-- [ ] Plugin no marketplace do Claude Code e do Codex
+- [x] Plugin do Claude Code: marketplace `qubry` neste repositório (`.claude-plugin/marketplace.json`), plugin em `plugins/qmemory` com MCP e hooks por um script que acha o binário; validado com `claude plugin validate --strict` (18/12/2026). Falta testar a instalação pelo GitHub
+- [ ] ⏸ Plugin do Codex. **Esperando a doc** (18/12/2026): não há comando de linha de comando confirmado para instalar plugin, nem formato confirmado de MCP por stdio dentro de plugin, e hooks de plugin só rodam no app desktop. O `install codex` segue valendo
 - [ ] Exclusão de caminhos por repositório (lista de exclusão ou de permissão) no `session-end` e no porteiro
 - [ ] ⏸ Índice no QDBLite quando ele for público e tiver busca de texto. **Bloqueado** (11/12/2026): o QDBLite ainda é privado e não tem busca de texto; o SQLite FTS5 segue como índice. Retomar quando os dois mudarem.
 

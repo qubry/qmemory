@@ -1,0 +1,16 @@
+{
+  "name": "qubry",
+  "owner": {
+    "name": "Qubry",
+    "url": "https://qubry.dev"
+  },
+  "description": "Plugins da Qubry para o Claude Code",
+  "plugins": [
+    {
+      "name": "qmemory",
+      "source": "./plugins/qmemory",
+      "description": "Memória persistente para agentes: MCP do qmemory e contexto no início de cada sessão",
+      "category": "productivity"
+    }
+  ]
+}

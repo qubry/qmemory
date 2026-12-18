@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "qmemory": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/qmemory.sh",
+      "args": ["mcp"]
+    }
+  }
+}

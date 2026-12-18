@@ -1739,3 +1739,48 @@ fn backup_and_restore_never_overwrite() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("não parece um backup"));
 }
+
+#[test]
+fn claude_plugin_files_are_consistent() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let json = |p: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{p}: {e}"))
+    };
+    let market = json(".claude-plugin/marketplace.json");
+    let entry = &market["plugins"][0];
+    assert_eq!(entry["name"], "qmemory");
+    let dir = root.join(entry["source"].as_str().unwrap());
+    assert!(dir.join(".claude-plugin/plugin.json").exists());
+
+    // A versão do plugin acompanha a do binário (subir as duas juntas no release).
+    let plugin = json("plugins/qmemory/.claude-plugin/plugin.json");
+    assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"));
+
+    let mcp = json("plugins/qmemory/.mcp.json");
+    assert_eq!(mcp["mcpServers"]["qmemory"]["args"][0], "mcp");
+
+    // Os hooks chamam subcomandos que existem.
+    let hooks = json("plugins/qmemory/hooks/hooks.json").to_string();
+    assert!(hooks.contains("context --hook") && hooks.contains("session-end --hook"));
+    for sub in ["context", "session-end", "mcp"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_qmemory"))
+            .args([sub, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "qmemory {sub} não existe");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(root.join("plugins/qmemory/scripts/qmemory.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(
+            mode & 0o111 != 0,
+            "scripts/qmemory.sh sem permissão de execução"
+        );
+    }
+}

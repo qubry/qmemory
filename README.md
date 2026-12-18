@@ -95,6 +95,14 @@ qmemory install opencode --apply        # ~/.config/opencode/opencode.json
 qmemory install zed --apply             # context_servers em ~/.config/zed/settings.json
 ```
 
+No Claude Code, também dá para usar o plugin, que traz o MCP e os hooks (o binário continua
+instalado à parte; use o plugin **ou** o `install claude`):
+
+```sh
+claude plugin marketplace add qubry/qmemory
+claude plugin install qmemory@qubry
+```
+
 Sem `--apply`, o comando só mostra o que faria. Nos agentes além do Claude Code e do Codex, o
 `install` só acrescenta o servidor MCP, sem mexer no resto do arquivo, e guarda uma cópia
 (`.bak-qmemory`). Se o arquivo tiver comentários (JSONC), nada é alterado: o comando mostra o

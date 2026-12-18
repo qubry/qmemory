@@ -294,6 +294,27 @@ comum no Zed e no OpenCode), nada é alterado e o comando mostra o trecho para c
 OpenCode e o Zed respeitam `$XDG_CONFIG_HOME`; o Copilot, `$COPILOT_HOME`. Qualquer outro
 cliente MCP usa o comando `qmemory mcp` (stdio).
 
+### Plugin do Claude Code
+
+Outra forma de ligar ao Claude Code, sem mexer no `settings.json`: o plugin traz o MCP e os
+dois hooks (início e fim de sessão). O binário continua sendo instalado à parte (Homebrew,
+Releases ou cargo); o plugin só o chama.
+
+```sh
+claude plugin marketplace add qubry/qmemory
+claude plugin install qmemory@qubry
+```
+
+Dentro do Claude Code, o mesmo com `/plugin marketplace add qubry/qmemory` e
+`/plugin install qmemory@qubry`. Use o plugin **ou** o `install claude`, não os dois: com os dois,
+o contexto entra duas vezes. Quem já usava o `install claude` roda
+`qmemory uninstall claude --apply` antes de instalar o plugin.
+
+Sem o qmemory no PATH (nem em `/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` ou
+`~/.local/bin`), os hooks saem em silêncio, com um aviso na saída de erro, e o servidor MCP
+aparece como falho em `/mcp`. O plugin roda por um script de shell: no Windows, use o
+`install claude`.
+
 ### Resumo de fim de sessão
 
 O hook `SessionEnd` roda `qmemory session-end --hook` quando a sessão do Claude Code acaba. Sem
