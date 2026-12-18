@@ -23,8 +23,25 @@
 - [x] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição (`relate`, `conflicts`, 11/12/2026)
 - [x] Painel no QStudio e no QAgents (ver, editar e conferir memórias) (`qmemory ui`; comando no QStudio, janela no QAgents; os dois registram o MCP sozinhos, 11/12/2026)
 - [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
+- [ ] Mais agentes no `install`: Cursor, Gemini CLI, OpenCode, Claude Desktop, VS Code Copilot, Zed (a maioria é só configurar o MCP)
+- [ ] Avaliação de recuperação: pasta `evals/` com perguntas e respostas esperadas, harness reproduzível e números publicados; rodar antes de mexer na busca
+- [ ] Usar as relações na busca: trazer vizinhos no grafo dos melhores resultados (fusão tipo RRF), medido pela avaliação
+- [ ] Comandos de operação: `doctor`, `status`, `backup`/`restore`, `uninstall`
+- [ ] Plugin no marketplace do Claude Code e do Codex
+- [ ] Exclusão de caminhos por repositório (lista de exclusão ou de permissão) no `session-end` e no porteiro
 - [ ] ⏸ Índice no QDBLite quando ele for público e tiver busca de texto. **Bloqueado** (11/12/2026): o QDBLite ainda é privado e não tem busca de texto; o SQLite FTS5 segue como índice. Retomar quando os dois mudarem.
 
 ## Depois
 
 - [x] CI e binários nas Releases (macOS arm64/x86_64, Linux x86_64/arm64) com checksums; o tap passa a usar os binários (v0.2.0, 11/12/2026)
+- [ ] Repasse no início da sessão (hook que injeta o que ficou pendente), se ainda não houver
+- [ ] Mais formas de instalar: Windows (Scoop), AUR, Nix, Docker
+- [ ] Usuários no `team-server`: token por pessoa, acesso por projeto, registro de quem gravou o quê (se algum time usar de verdade)
+- [ ] Visualização do grafo de relações no `qmemory ui`
+
+## Fora de escopo (decidido em 18/12/2026)
+
+- Consolidação ou reescrita de memórias por LLM no núcleo
+- Captura contínua de prompts e chamadas de ferramenta
+- Painel de consumo de tokens, mensagens entre agentes, console de administração
+- Importador de PDF, DOCX e PPTX
