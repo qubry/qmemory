@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Quantos resultados cada consulta olha.
 pub const K: usize = 10;
@@ -77,8 +77,8 @@ pub fn run(dir: &Path) -> Result<Report> {
     )
     .context("queries.toml inválido")?;
 
-    let tmp = TempHome::new()?;
-    let titles = copy_corpus(&dir.join("corpus"), &tmp.0.join("memories"))?;
+    let tmp = crate::util::TempDir::new("qmemory-eval")?;
+    let titles = copy_corpus(&dir.join("corpus"), &tmp.path().join("memories"))?;
     for q in &suite.queries {
         for t in q.expect.iter().chain(&q.forbid) {
             if !titles.contains_key(t) {
@@ -89,7 +89,7 @@ pub fn run(dir: &Path) -> Result<Report> {
             bail!("consulta {:?} sem memória esperada", q.q);
         }
     }
-    let eng = Engine::open_at(tmp.0.clone(), &tmp.0)?;
+    let eng = Engine::open_at(tmp.path().to_path_buf(), tmp.path())?;
     if eng.cfg.embeddings.enabled {
         bail!("a avaliação roda só com a busca por palavras");
     }
@@ -195,23 +195,6 @@ fn copy_corpus(src: &Path, dest: &Path) -> Result<HashMap<String, String>> {
         bail!("corpus vazio em {}", src.display());
     }
     Ok(titles)
-}
-
-/// Pasta temporária apagada no fim (só a cópia do corpus e o índice moram nela).
-struct TempHome(PathBuf);
-
-impl TempHome {
-    fn new() -> Result<TempHome> {
-        let p = std::env::temp_dir().join(format!("qmemory-eval-{}", ulid::Ulid::generate()));
-        std::fs::create_dir_all(&p)?;
-        Ok(TempHome(p))
-    }
-}
-
-impl Drop for TempHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// Compara com a linha de base: devolve as métricas que caíram.

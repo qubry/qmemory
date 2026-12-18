@@ -1581,3 +1581,161 @@ fn recall_brings_related_memories() {
             .all(|h| h["id"] != fix_id.as_str())
     );
 }
+
+/// Comando com HOME, configurações de agentes e PATH dentro da pasta temporária: nunca lê
+/// nem altera as configurações reais da máquina.
+fn isolated(e: &Env, args: &[&str]) -> Command {
+    let base = e.home.parent().unwrap();
+    let bin = base.join("sem-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mut c = e.cmd(args);
+    c.env("HOME", base.join("casa"))
+        .env("XDG_CONFIG_HOME", base.join("casa/.config"))
+        .env("CLAUDE_CONFIG_DIR", base.join("casa/.claude"))
+        .env("PATH", &bin)
+        .env_remove("COPILOT_HOME");
+    c
+}
+
+fn run_isolated(e: &Env, args: &[&str]) -> (bool, String) {
+    let out = isolated(e, args).output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+#[test]
+fn doctor_finds_invalid_files_and_stale_agent_paths() {
+    let e = Env::new();
+    e.remember(&["O projeto usa pnpm"]);
+    let (ok, out) = run_isolated(&e, &["doctor"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("índice em dia: 1 memórias"), "{out}");
+    assert!(out.contains("sem qmemory: claude"), "{out}");
+
+    // Arquivo sem frontmatter: erro, com o caminho.
+    let bad = e.home.join("memories/semantic/quebrada.md");
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::write(&bad, "sem frontmatter").unwrap();
+    let (ok, out) = run_isolated(&e, &["doctor"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("quebrada.md"), "{out}");
+    std::fs::remove_file(&bad).unwrap();
+
+    // Agente apontando para um binário que não existe mais (ex.: depois de um upgrade).
+    assert!(run_isolated(&e, &["install", "cursor", "--apply"]).0);
+    let cursor = e.home.parent().unwrap().join("casa/.cursor/mcp.json");
+    let text = std::fs::read_to_string(&cursor).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let real = v["mcpServers"]["qmemory"]["command"].as_str().unwrap();
+    let (ok, out) = run_isolated(&e, &["doctor"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("✓ Cursor"), "{out}");
+    std::fs::write(&cursor, text.replace(real, "/nao/existe/qmemory")).unwrap();
+    let (ok, out) = run_isolated(&e, &["doctor"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("uninstall cursor --apply"), "{out}");
+}
+
+#[test]
+fn uninstall_removes_only_qmemory() {
+    let e = Env::new();
+    let casa = e.home.parent().unwrap().join("casa");
+    let codex = casa.join(".codex/config.toml");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    std::fs::write(
+        &codex,
+        "model = \"x\"\n\n[mcp_servers.outro]\ncommand = \"a\"\n",
+    )
+    .unwrap();
+    let settings = casa.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"outro-hook"}]}]}}"#,
+    )
+    .unwrap();
+    for a in ["claude", "codex", "cursor"] {
+        assert!(run_isolated(&e, &["install", a, "--apply"]).0);
+    }
+
+    // Sem --apply, só mostra.
+    let (ok, out) = run_isolated(&e, &["uninstall"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("Nada foi alterado"), "{out}");
+    assert!(std::fs::read_to_string(&codex).unwrap().contains("qmemory"));
+
+    let (ok, out) = run_isolated(&e, &["uninstall", "--apply"]);
+    assert!(ok, "{out}");
+    let c = std::fs::read_to_string(&codex).unwrap();
+    assert!(
+        !c.contains("qmemory") && c.contains("[mcp_servers.outro]"),
+        "{c}"
+    );
+    let s: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(
+        s["hooks"]["SessionStart"].as_array().unwrap().len(),
+        1,
+        "{s}"
+    );
+    assert!(s["hooks"].get("SessionEnd").is_none(), "{s}");
+    let cur: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(casa.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert!(cur["mcpServers"].get("qmemory").is_none());
+    let (_, out) = run_isolated(&e, &["uninstall"]);
+    assert!(out.contains("não está instalado"), "{out}");
+}
+
+#[test]
+fn backup_and_restore_never_overwrite() {
+    let e = Env::new();
+    let a = e.remember(&["O deploy sai pela GitHub Actions", "--scope", "user"]);
+    let b = e.remember(&["As datas ficam em UTC no banco", "--scope", "user"]);
+    let file = e.home.parent().unwrap().join("copia.tar.gz");
+    let out = e.ok(&["backup", "--to", file.to_str().unwrap()]);
+    assert!(out.contains("backup em"), "{out}");
+    assert!(
+        !e.run(&["backup", "--to", file.to_str().unwrap()])
+            .status
+            .success()
+    );
+
+    // Uma some (esquecida) e a outra muda depois do backup.
+    let a_id = a["id"].as_str().unwrap();
+    e.ok(&["forget", &a_id[..10]]);
+    let b_path = std::path::PathBuf::from(b["path"].as_str().unwrap());
+    let changed = std::fs::read_to_string(&b_path).unwrap() + "\nMudança depois do backup.\n";
+    std::fs::write(&b_path, &changed).unwrap();
+
+    let out = e.ok(&["restore", file.to_str().unwrap()]);
+    assert!(out.contains("1 arquivo(s) entrariam"), "{out}");
+    assert!(out.contains("Nada foi alterado"), "{out}");
+    let out = e.ok(&["restore", file.to_str().unwrap(), "--apply"]);
+    assert!(out.contains("1 arquivo(s) entraram"), "{out}");
+    assert!(out.contains("fica a versão atual"), "{out}");
+    assert_eq!(std::fs::read_to_string(&b_path).unwrap(), changed);
+    assert!(e.ok(&["recall", "GitHub Actions"]).contains("deploy"));
+
+    // Arquivo que não é backup do qmemory: recusado.
+    let src = e.home.parent().unwrap().join("estranho");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("outro.txt"), "x").unwrap();
+    let bad = e.home.parent().unwrap().join("estranho.tar.gz");
+    assert!(
+        Command::new("tar")
+            .arg("-czf")
+            .arg(&bad)
+            .arg("-C")
+            .arg(&src)
+            .arg("outro.txt")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = e.run(&["restore", bad.to_str().unwrap(), "--apply"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("não parece um backup"));
+}

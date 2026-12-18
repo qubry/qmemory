@@ -9,6 +9,7 @@ mod index;
 mod integrate;
 mod mcp;
 mod memory;
+mod ops;
 mod policy;
 mod server;
 mod session;
@@ -17,7 +18,7 @@ mod teamsync;
 mod util;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use engine::{Engine, Outcome, Verdict, Write};
 use memory::{Kind, Rel, Source};
 use std::io::Read;
@@ -264,7 +265,7 @@ enum Cmd {
     /// Liga o qmemory a um agente.
     Install {
         #[arg(value_enum)]
-        agent: Agent,
+        agent: integrate::Agent,
         /// Aplica as mudanças (sem isto, só mostra).
         #[arg(long)]
         apply: bool,
@@ -286,6 +287,29 @@ enum Cmd {
         verbose: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Tira o qmemory de um agente (sem nome: de todos). A memória fica onde está.
+    Uninstall {
+        #[arg(value_enum)]
+        agent: Option<integrate::Agent>,
+        /// Aplica as mudanças (sem isto, só mostra).
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Confere a instalação: configuração, lojas, arquivos inválidos, índice e agentes.
+    Doctor,
+    /// Copia memórias e configuração para um .tar.gz (o índice fica de fora: é derivado).
+    Backup {
+        /// Arquivo de saída (padrão: qmemory-backup-DATA.tar.gz na pasta atual).
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// Traz de volta um backup. Só acrescenta o que falta: nada é apagado nem sobrescrito.
+    Restore {
+        file: PathBuf,
+        /// Aplica (sem isto, só mostra o que entraria).
+        #[arg(long)]
+        apply: bool,
     },
     /// Números da memória.
     Stats {
@@ -414,26 +438,6 @@ enum VaultCmd {
     Remove { name: String },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Agent {
-    /// Claude Code: MCP e hooks de início e fim de sessão.
-    Claude,
-    /// Codex: MCP em ~/.codex/config.toml.
-    Codex,
-    /// Claude Desktop: MCP em claude_desktop_config.json.
-    ClaudeDesktop,
-    /// Cursor: MCP em ~/.cursor/mcp.json.
-    Cursor,
-    /// Gemini CLI: MCP em ~/.gemini/settings.json.
-    Gemini,
-    /// GitHub Copilot (CLI e VS Code): MCP em ~/.copilot/mcp-config.json.
-    Copilot,
-    /// OpenCode: MCP em ~/.config/opencode/opencode.json.
-    Opencode,
-    /// Zed: context_servers em ~/.config/zed/settings.json.
-    Zed,
-}
-
 fn main() {
     let cli = Cli::parse();
     let hook = matches!(
@@ -477,26 +481,72 @@ fn run(cli: Cli) -> Result<()> {
             verbose,
             json,
         } => cmd_eval(&dir, check, save, verbose, json),
-        Cmd::Install {
-            agent: Agent::Claude,
-            apply,
-        } => integrate::install_claude(apply),
-        Cmd::Install {
-            agent: Agent::Codex,
-            apply,
-        } => integrate::install_codex(apply),
-        Cmd::Install { agent, apply } => {
-            use integrate::JsonAgent as J;
-            let j = match agent {
-                Agent::ClaudeDesktop => J::ClaudeDesktop,
-                Agent::Cursor => J::Cursor,
-                Agent::Gemini => J::Gemini,
-                Agent::Copilot => J::Copilot,
-                Agent::Opencode => J::OpenCode,
-                Agent::Zed => J::Zed,
-                Agent::Claude | Agent::Codex => unreachable!("tratados acima"),
-            };
-            integrate::install_json(j, apply)
+        Cmd::Install { agent, apply } => integrate::install(agent, apply),
+        Cmd::Uninstall { agent, apply } => {
+            let agents = agent.map_or(integrate::Agent::ALL.to_vec(), |a| vec![a]);
+            let mut found = false;
+            for a in agents {
+                found |= integrate::uninstall(a, apply)?;
+            }
+            if !found {
+                println!(
+                    "O qmemory não está instalado {}.",
+                    agent.map_or("em nenhum agente".to_string(), |a| format!(
+                        "no {}",
+                        a.label()
+                    ))
+                );
+            } else if !apply {
+                println!("\nNada foi alterado. Rode de novo com --apply para aplicar.");
+            }
+            if found && apply {
+                println!(
+                    "\nA memória continua em {}. Para apagar de vez, remova a pasta à mão.",
+                    config::home()?.display()
+                );
+            }
+            Ok(())
+        }
+        Cmd::Doctor => ops::doctor(&cwd),
+        Cmd::Backup { to } => {
+            let home = config::home()?;
+            let out = ops::backup(&home, to)?;
+            println!("✓ backup em {}", out.display());
+            if std::fs::read_to_string(home.join("config.toml"))
+                .is_ok_and(|t| t.contains("token ="))
+            {
+                println!(
+                    "  ! o config.toml copiado tem token de time: guarde o arquivo com cuidado"
+                );
+            }
+            Ok(())
+        }
+        Cmd::Restore { file, apply } => {
+            let home = config::home()?;
+            let r = ops::restore(&home, &file, apply)?;
+            let verb = if apply { "entraram" } else { "entrariam" };
+            println!(
+                "{} arquivo(s) {verb}; {} já estavam iguais.",
+                r.added, r.same
+            );
+            if !r.kept.is_empty() {
+                println!(
+                    "{} já existem com outro conteúdo; fica a versão atual:",
+                    r.kept.len()
+                );
+                for k in r.kept.iter().take(10) {
+                    println!("  {}", k.display());
+                }
+            }
+            if !apply {
+                println!("\nNada foi alterado. Rode de novo com --apply para aplicar.");
+            } else {
+                let n = Engine::open_at(home, &cwd)?
+                    .list(&[], None, usize::MAX)?
+                    .len();
+                println!("✓ índice em dia: {n} memórias");
+            }
+            Ok(())
         }
         Cmd::Init {
             project,

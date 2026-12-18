@@ -429,6 +429,46 @@ qmemory maintain             # aplica
 
 Rode de vez em quando, ou ponha num agendamento (cron, launchd).
 
+### Conferir a instalação
+
+```sh
+qmemory doctor
+```
+
+Confere o `config.toml`, cada loja (pasta existe, arquivos com frontmatter inválido, loja de time
+sem git nem servidor), o índice e os agentes. Num agente, avisa quando o caminho do qmemory
+configurado não existe mais, o que acontece depois de um upgrade que muda a pasta do binário: o
+remédio é `qmemory uninstall AGENTE --apply` e `qmemory install AGENTE --apply`. Sai com código 1
+se achar algum erro.
+
+### Backup e restauração
+
+```sh
+qmemory backup                          # qmemory-backup-DATA.tar.gz na pasta atual
+qmemory backup --to ~/copias/qm.tar.gz
+qmemory restore ~/copias/qm.tar.gz      # mostra o que entraria
+qmemory restore ~/copias/qm.tar.gz --apply
+```
+
+O backup leva `config.toml`, `memories/`, `pending/` e `teams/` da pasta do qmemory; o índice
+fica de fora, porque é derivado. Lojas de projeto vivem no git de cada projeto e não entram. Se o
+`config.toml` tiver token de time, o arquivo de backup também tem: guarde com cuidado.
+
+O `restore` nunca apaga nem sobrescreve: só entra o que falta. Um arquivo que já existe com outro
+conteúdo fica na versão atual, e o comando lista quais foram. Antes de extrair, ele confere que o
+arquivo só tem as pastas de um backup do qmemory, sem `..` e sem links. Usa o `tar` do sistema.
+
+### Desinstalar
+
+```sh
+qmemory uninstall                # mostra de quais agentes sairia
+qmemory uninstall --apply        # tira de todos
+qmemory uninstall cursor --apply # tira de um
+```
+
+Tira só o que o `install` pôs (servidor MCP e hooks), com cópia `.bak-qmemory` do arquivo
+anterior. A memória fica em `~/.qmemory`; para apagar de vez, remova a pasta à mão.
+
 ## 11. Editar à mão
 
 Os arquivos são a fonte da verdade. Abra, edite, mova ou apague: o qmemory percebe na próxima
@@ -518,6 +558,8 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | Busca não acha algo que você editou à mão | `qmemory reindex` |
 | Memória marcada com ⚠ | Está velha ou pouco confiável: `feedback ID confirm` ou `reject` |
 | O hook do Claude Code não mostra nada | Normal com a memória vazia; confira com `qmemory context` |
+| Agente parou de achar o qmemory depois de um upgrade | `qmemory doctor`; se o caminho sumiu, `uninstall AGENTE --apply` e `install AGENTE --apply` |
+| Algo estranho e você não sabe por onde começar | `qmemory doctor` |
 
 ## 15. Referência dos comandos
 
@@ -547,6 +589,9 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `team-server token add\|list\|remove` | Tokens do servidor (`--read-only` para só leitura) |
 | `ui [--no-open] [--port N] [--new]` | Painel web local para ver, editar e conferir |
 | `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
+| `uninstall [AGENTE] [--apply]` | Tira o qmemory de um agente (sem nome: de todos); a memória fica |
+| `doctor` | Confere configuração, lojas, arquivos inválidos, índice e agentes |
+| `backup [--to ARQ]` · `restore ARQ [--apply]` | Copia memórias e configuração para um .tar.gz · traz de volta sem sobrescrever |
 | `stats` | Números por loja e tipo |
 | `eval [PASTA] [--check ARQ] [--save ARQ]` | Mede a busca com um corpus fixo (para quem mexe no qmemory; veja `evals/README.md`) |
 | `embed [--on\|--off] [--model M] [--rebuild]` | Busca semântica opcional (Ollama local) |

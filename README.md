@@ -148,6 +148,9 @@ fica fora do git (`.gitignore`).
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
 | `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
+| `uninstall [AGENTE] [--apply]` | Tira o qmemory de um agente (sem nome: de todos); a memória fica |
+| `doctor` | Confere configuração, lojas, arquivos inválidos, índice e agentes |
+| `backup [--to ARQ]` · `restore ARQ [--apply]` | Copia memórias e configuração para um .tar.gz · traz de volta sem sobrescrever |
 | `stats` · `reindex` | Números · refaz o índice |
 | `eval [PASTA] [--check ARQ]` | Mede a qualidade da busca com o corpus de `evals/` |
 

@@ -70,6 +70,127 @@ pub fn sync_store(store: &Store, author: &str, push: bool) -> Result<String> {
 
 // ------------------------------------------------------------------ agentes
 
+/// Agentes que o `install` conhece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Agent {
+    /// Claude Code: MCP e hooks de início e fim de sessão.
+    Claude,
+    /// Codex: MCP em ~/.codex/config.toml.
+    Codex,
+    /// Claude Desktop: MCP em claude_desktop_config.json.
+    ClaudeDesktop,
+    /// Cursor: MCP em ~/.cursor/mcp.json.
+    Cursor,
+    /// Gemini CLI: MCP em ~/.gemini/settings.json.
+    Gemini,
+    /// GitHub Copilot (CLI e VS Code): MCP em ~/.copilot/mcp-config.json.
+    Copilot,
+    /// OpenCode: MCP em ~/.config/opencode/opencode.json.
+    Opencode,
+    /// Zed: context_servers em ~/.config/zed/settings.json.
+    Zed,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 8] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::ClaudeDesktop,
+        Agent::Cursor,
+        Agent::Gemini,
+        Agent::Copilot,
+        Agent::Opencode,
+        Agent::Zed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::ClaudeDesktop => "Claude Desktop",
+            Agent::Cursor => "Cursor",
+            Agent::Gemini => "Gemini CLI",
+            Agent::Copilot => "GitHub Copilot",
+            Agent::Opencode => "OpenCode",
+            Agent::Zed => "Zed",
+        }
+    }
+}
+
+pub fn install(agent: Agent, apply: bool) -> Result<()> {
+    match agent {
+        Agent::Claude => install_claude(apply),
+        Agent::Codex => install_codex(apply),
+        _ => install_json(agent, apply),
+    }
+}
+
+/// O comando do qmemory que o agente tem configurado (`None` se não está instalado nele).
+/// O `doctor` usa para avisar quando o caminho não existe mais (por exemplo, depois de um
+/// upgrade que mudou a pasta do binário).
+pub fn installed_command(agent: Agent) -> Result<Option<String>> {
+    match agent {
+        Agent::Claude => {
+            // O MCP fica no .claude.json; os hooks, no settings.json.
+            if let Some(cmd) = read_json(&claude_mcp_file()?)?.and_then(|v| {
+                v.pointer("/mcpServers/qmemory/command")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            }) {
+                return Ok(Some(cmd));
+            }
+            let Some(v) = read_json(&claude_settings()?)? else {
+                return Ok(None);
+            };
+            Ok(qmemory_hook_commands(&v).into_iter().next().and_then(|c| {
+                c.strip_suffix(" context --hook")
+                    .or_else(|| c.strip_suffix(" session-end --hook"))
+                    .map(str::to_string)
+            }))
+        }
+        Agent::Codex => {
+            let Ok(text) = std::fs::read_to_string(codex_config()?) else {
+                return Ok(None);
+            };
+            let v: toml::Value = match toml::from_str(&text) {
+                Ok(v) => v,
+                Err(_) => return Ok(None),
+            };
+            Ok(v.get("mcp_servers")
+                .and_then(|m| m.get("qmemory"))
+                .and_then(|q| q.get("command"))
+                .and_then(|c| c.as_str())
+                .map(str::to_string))
+        }
+        _ => {
+            let t = json_target(agent, "")?;
+            let Some(v) = read_json(&t.file)? else {
+                return Ok(None);
+            };
+            let mut node = &v;
+            for k in t.keys {
+                match node.get(*k) {
+                    Some(n) => node = n,
+                    None => return Ok(None),
+                }
+            }
+            Ok(node.get("qmemory").map(|q| match &q["command"] {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a.first().and_then(Value::as_str).unwrap_or("").to_string(),
+                _ => String::new(),
+            }))
+        }
+    }
+}
+
+/// Lê um JSON de configuração. `None` se o arquivo não existe ou não é JSON puro (JSONC).
+fn read_json(path: &Path) -> Result<Option<Value>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(serde_json::from_str(&t).ok()),
+        Err(_) => Ok(None),
+    }
+}
+
 fn exe() -> Result<String> {
     Ok(std::env::current_exe()?.to_string_lossy().into_owned())
 }
@@ -77,21 +198,57 @@ fn exe() -> Result<String> {
 /// Pasta de configuração do Claude Code: `$CLAUDE_CONFIG_DIR` (quem usa mais de uma conta)
 /// ou `~/.claude`.
 pub fn claude_config_dir() -> Option<PathBuf> {
+    claude_custom_dir().or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+}
+
+fn claude_custom_dir() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(|v| crate::config::expand(Path::new(&v)))
-        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+}
+
+fn claude_settings() -> Result<PathBuf> {
+    Ok(claude_config_dir()
+        .context("sem pasta do usuário")?
+        .join("settings.json"))
+}
+
+/// Onde o `claude mcp add --scope user` grava: `.claude.json` dentro de `$CLAUDE_CONFIG_DIR`,
+/// ou `~/.claude.json`.
+fn claude_mcp_file() -> Result<PathBuf> {
+    Ok(match claude_custom_dir() {
+        Some(d) => d.join(".claude.json"),
+        None => home()?.join(".claude.json"),
+    })
+}
+
+fn codex_config() -> Result<PathBuf> {
+    Ok(home()?.join(".codex/config.toml"))
+}
+
+/// Grava um JSON de configuração com cópia do anterior em `<arquivo>.bak-qmemory`.
+fn write_json_with_backup(path: &Path, v: &Value) -> Result<()> {
+    if path.exists() {
+        let mut bak = path.to_path_buf().into_os_string();
+        bak.push(".bak-qmemory");
+        std::fs::copy(path, &bak)?;
+        println!(
+            "  (cópia do arquivo anterior em {})",
+            PathBuf::from(bak).display()
+        );
+    }
+    std::fs::create_dir_all(path.parent().context("caminho sem pasta")?)?;
+    std::fs::write(path, serde_json::to_string_pretty(v)? + "\n")?;
+    Ok(())
 }
 
 /// Claude Code: servidor MCP no escopo do usuário, hook SessionStart com o contexto e hook
 /// SessionEnd que sugere um resumo da sessão (`qmemory pending`).
-pub fn install_claude(apply: bool) -> Result<()> {
+fn install_claude(apply: bool) -> Result<()> {
     let exe = exe()?;
     let start_cmd = format!("{exe} context --hook");
     let end_cmd = format!("{exe} session-end --hook");
-    let settings = claude_config_dir()
-        .context("sem pasta do usuário")?
-        .join("settings.json");
+    let settings = claude_settings()?;
     println!("Claude Code:");
     println!("  1. MCP:  claude mcp add --scope user qmemory -- {exe} mcp");
     println!(
@@ -124,11 +281,7 @@ pub fn install_claude(apply: bool) -> Result<()> {
         println!("✓ hooks já estavam instalados");
         return Ok(());
     }
-    if settings.exists() {
-        std::fs::copy(&settings, settings.with_extension("json.bak-qmemory"))?;
-    }
-    std::fs::create_dir_all(settings.parent().unwrap())?;
-    std::fs::write(&settings, serde_json::to_string_pretty(&v)? + "\n")?;
+    write_json_with_backup(&settings, &v)?;
     for (added, name) in [(added_start, "SessionStart"), (added_end, "SessionEnd")] {
         println!(
             "✓ hook {name} {}",
@@ -139,8 +292,29 @@ pub fn install_claude(apply: bool) -> Result<()> {
             }
         );
     }
-    println!("  (cópia do arquivo anterior em settings.json.bak-qmemory)");
     Ok(())
+}
+
+fn is_qmemory_hook(entry: &Value) -> bool {
+    let s = entry.to_string();
+    s.contains("qmemory") && (s.contains("context --hook") || s.contains("session-end --hook"))
+}
+
+/// Comandos dos hooks do qmemory no settings.json do Claude Code.
+fn qmemory_hook_commands(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(hooks) = v.get("hooks").and_then(Value::as_object) {
+        for entries in hooks.values().filter_map(Value::as_array) {
+            for e in entries.iter().filter(|e| is_qmemory_hook(e)) {
+                for h in e["hooks"].as_array().into_iter().flatten() {
+                    if let Some(c) = h["command"].as_str() {
+                        out.push(c.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Acrescenta um hook do qmemory num evento, se ainda não houver. Devolve se acrescentou.
@@ -166,17 +340,6 @@ fn add_hook(v: &mut Value, event: &str, marker: &str, command: &str) -> Result<b
     Ok(true)
 }
 
-/// Agentes que só precisam do servidor MCP num arquivo JSON de configuração.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JsonAgent {
-    ClaudeDesktop,
-    Cursor,
-    Gemini,
-    Copilot,
-    OpenCode,
-    Zed,
-}
-
 /// Onde e como cada agente guarda os servidores MCP: arquivo, caminho de chaves até o
 /// objeto dos servidores e a entrada do qmemory.
 struct JsonTarget {
@@ -198,10 +361,10 @@ fn xdg_config() -> Result<PathBuf> {
     }
 }
 
-fn json_target(agent: JsonAgent, exe: &str) -> Result<JsonTarget> {
+fn json_target(agent: Agent, exe: &str) -> Result<JsonTarget> {
     let plain = json!({"command": exe, "args": ["mcp"]});
     Ok(match agent {
-        JsonAgent::ClaudeDesktop => JsonTarget {
+        Agent::ClaudeDesktop => JsonTarget {
             name: "Claude Desktop",
             file: dirs::config_dir()
                 .context("sem pasta de configuração")?
@@ -209,19 +372,19 @@ fn json_target(agent: JsonAgent, exe: &str) -> Result<JsonTarget> {
             keys: &["mcpServers"],
             entry: plain,
         },
-        JsonAgent::Cursor => JsonTarget {
+        Agent::Cursor => JsonTarget {
             name: "Cursor",
             file: home()?.join(".cursor/mcp.json"),
             keys: &["mcpServers"],
             entry: plain,
         },
-        JsonAgent::Gemini => JsonTarget {
+        Agent::Gemini => JsonTarget {
             name: "Gemini CLI",
             file: home()?.join(".gemini/settings.json"),
             keys: &["mcpServers"],
             entry: plain,
         },
-        JsonAgent::Copilot => JsonTarget {
+        Agent::Copilot => JsonTarget {
             name: "GitHub Copilot (CLI e VS Code)",
             file: std::env::var_os("COPILOT_HOME")
                 .filter(|v| !v.is_empty())
@@ -231,7 +394,7 @@ fn json_target(agent: JsonAgent, exe: &str) -> Result<JsonTarget> {
             keys: &["mcpServers"],
             entry: json!({"type": "stdio", "command": exe, "args": ["mcp"], "tools": ["*"]}),
         },
-        JsonAgent::OpenCode => {
+        Agent::Opencode => {
             let dir = xdg_config()?.join("opencode");
             let json_file = dir.join("opencode.json");
             let jsonc = dir.join("opencode.jsonc");
@@ -246,18 +409,19 @@ fn json_target(agent: JsonAgent, exe: &str) -> Result<JsonTarget> {
                 entry: json!({"type": "local", "command": [exe, "mcp"]}),
             }
         }
-        JsonAgent::Zed => JsonTarget {
+        Agent::Zed => JsonTarget {
             name: "Zed",
             file: xdg_config()?.join("zed/settings.json"),
             keys: &["context_servers"],
             entry: plain,
         },
+        Agent::Claude | Agent::Codex => bail!("{} não usa MCP em JSON", agent.label()),
     })
 }
 
 /// Acrescenta o qmemory à configuração MCP de um agente que usa JSON. Não mexe no que já
 /// existe; se o arquivo tiver comentários (JSONC), só mostra o trecho para colar à mão.
-pub fn install_json(agent: JsonAgent, apply: bool) -> Result<()> {
+fn install_json(agent: Agent, apply: bool) -> Result<()> {
     let t = json_target(agent, &exe()?)?;
     let mut snippet = json!({"qmemory": t.entry});
     for k in t.keys.iter().rev() {
@@ -303,30 +467,18 @@ pub fn install_json(agent: JsonAgent, apply: bool) -> Result<()> {
         return Ok(());
     }
     obj.insert("qmemory".into(), t.entry);
-    if t.file.exists() {
-        let mut bak = t.file.clone().into_os_string();
-        bak.push(".bak-qmemory");
-        std::fs::copy(&t.file, &bak)?;
-        println!(
-            "  (cópia do arquivo anterior em {})",
-            PathBuf::from(bak).display()
-        );
-    }
-    std::fs::create_dir_all(t.file.parent().context("caminho sem pasta")?)?;
-    std::fs::write(&t.file, serde_json::to_string_pretty(&v)? + "\n")?;
+    write_json_with_backup(&t.file, &v)?;
     println!("✓ MCP adicionado ao {}", t.name);
-    if agent == JsonAgent::ClaudeDesktop {
+    if agent == Agent::ClaudeDesktop {
         println!("  Feche e abra o Claude Desktop para carregar.");
     }
     Ok(())
 }
 
 /// Codex: servidor MCP em `~/.codex/config.toml`.
-pub fn install_codex(apply: bool) -> Result<()> {
+fn install_codex(apply: bool) -> Result<()> {
     let exe = exe()?;
-    let cfg = dirs::home_dir()
-        .context("sem pasta do usuário")?
-        .join(".codex/config.toml");
+    let cfg = codex_config()?;
     let block = format!(
         "\n[mcp_servers.qmemory]\ncommand = {:?}\nargs = [\"mcp\"]\n",
         exe
@@ -345,4 +497,159 @@ pub fn install_codex(apply: bool) -> Result<()> {
     std::fs::write(&cfg, current + &block)?;
     println!("✓ MCP adicionado ao Codex");
     Ok(())
+}
+
+// ------------------------------------------------------------------ desinstalar
+
+/// Tira o qmemory de um agente. Não toca na memória. Devolve se havia algo para tirar.
+pub fn uninstall(agent: Agent, apply: bool) -> Result<bool> {
+    match agent {
+        Agent::Claude => uninstall_claude(apply),
+        Agent::Codex => uninstall_codex(apply),
+        _ => uninstall_json(agent, apply),
+    }
+}
+
+fn uninstall_claude(apply: bool) -> Result<bool> {
+    let settings = claude_settings()?;
+    let mut v = read_json(&settings)?;
+    let hooks = v.as_ref().map(qmemory_hook_commands).unwrap_or_default();
+    let mcp =
+        read_json(&claude_mcp_file()?)?.is_some_and(|v| v.pointer("/mcpServers/qmemory").is_some());
+    if hooks.is_empty() && !mcp {
+        return Ok(false);
+    }
+    println!("Claude Code:");
+    if mcp {
+        println!("  - MCP: claude mcp remove --scope user qmemory");
+    }
+    if !hooks.is_empty() {
+        println!(
+            "  - {} hook(s) do qmemory em {}",
+            hooks.len(),
+            settings.display()
+        );
+    }
+    if !apply {
+        return Ok(true);
+    }
+    if mcp {
+        match Command::new("claude")
+            .args(["mcp", "remove", "--scope", "user", "qmemory"])
+            .status()
+        {
+            Ok(s) if s.success() => println!("✓ MCP removido"),
+            _ => println!(
+                "! não consegui rodar `claude mcp remove` (o comando claude está no PATH?). Rode à mão."
+            ),
+        }
+    }
+    if let Some(v) = v.as_mut().filter(|_| !hooks.is_empty()) {
+        if let Some(events) = v.get_mut("hooks").and_then(Value::as_object_mut) {
+            for entries in events.values_mut().filter_map(Value::as_array_mut) {
+                entries.retain(|e| !is_qmemory_hook(e));
+            }
+            events.retain(|_, e| e.as_array().is_none_or(|a| !a.is_empty()));
+        }
+        write_json_with_backup(&settings, v)?;
+        println!("✓ hooks removidos");
+    }
+    Ok(true)
+}
+
+/// Tira o bloco `[mcp_servers.qmemory]` (até a próxima tabela) sem mexer no resto do arquivo.
+fn remove_toml_table(text: &str, header: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    let mut found = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t == header {
+            skipping = true;
+            found = true;
+            continue;
+        }
+        if skipping && t.starts_with('[') {
+            skipping = false;
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    if !found {
+        return None;
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    Some(out.join("\n") + "\n")
+}
+
+fn uninstall_codex(apply: bool) -> Result<bool> {
+    let cfg = codex_config()?;
+    let Ok(text) = std::fs::read_to_string(&cfg) else {
+        return Ok(false);
+    };
+    let Some(new) = remove_toml_table(&text, "[mcp_servers.qmemory]") else {
+        return Ok(false);
+    };
+    println!("Codex: tirar [mcp_servers.qmemory] de {}", cfg.display());
+    if apply {
+        std::fs::copy(&cfg, cfg.with_extension("toml.bak-qmemory"))?;
+        std::fs::write(&cfg, new)?;
+        println!("✓ MCP removido do Codex");
+    }
+    Ok(true)
+}
+
+fn uninstall_json(agent: Agent, apply: bool) -> Result<bool> {
+    let t = json_target(agent, "")?;
+    let Ok(text) = std::fs::read_to_string(&t.file) else {
+        return Ok(false);
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
+        if text.contains("qmemory") {
+            println!(
+                "! {}: {} tem comentários (JSONC); tire a entrada \"qmemory\" à mão.",
+                t.name,
+                t.file.display()
+            );
+            return Ok(true);
+        }
+        return Ok(false);
+    };
+    let mut node = &mut v;
+    for k in t.keys {
+        match node.get_mut(*k) {
+            Some(n) => node = n,
+            None => return Ok(false),
+        }
+    }
+    let Some(obj) = node.as_object_mut().filter(|o| o.contains_key("qmemory")) else {
+        return Ok(false);
+    };
+    println!("{}: tirar \"qmemory\" de {}", t.name, t.file.display());
+    if apply {
+        obj.remove("qmemory");
+        write_json_with_backup(&t.file, &v)?;
+        println!("✓ MCP removido do {}", t.name);
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_toml_table_keeps_the_rest() {
+        let text = "model = \"x\"\n\n[mcp_servers.outro]\ncommand = \"a\"\n\n[mcp_servers.qmemory]\ncommand = \"/bin/qmemory\"\nargs = [\"mcp\"]\n\n[perfil]\nnome = \"b\"\n";
+        let out = remove_toml_table(text, "[mcp_servers.qmemory]").unwrap();
+        assert!(!out.contains("qmemory"), "{out}");
+        assert!(
+            out.contains("[mcp_servers.outro]") && out.contains("[perfil]"),
+            "{out}"
+        );
+        assert!(remove_toml_table(&out, "[mcp_servers.qmemory]").is_none());
+    }
 }
