@@ -1434,3 +1434,82 @@ fn team_server_syncs_without_git() {
     child.kill().unwrap();
     let _ = child.wait();
 }
+
+/// `install` de um agente com MCP em JSON, com HOME e XDG_CONFIG_HOME numa pasta temporária.
+fn install_json(e: &Env, agent: &str) -> String {
+    let base = e.home.parent().unwrap();
+    let out = e
+        .cmd(&["install", agent, "--apply"])
+        .env("HOME", base.join("casa"))
+        .env("XDG_CONFIG_HOME", base.join("casa/.config"))
+        .env_remove("COPILOT_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn install_json_agents_keep_existing_config_and_do_not_duplicate() {
+    let e = Env::new();
+    let casa = e.home.parent().unwrap().join("casa");
+    let cursor = casa.join(".cursor/mcp.json");
+    std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    std::fs::write(
+        &cursor,
+        r#"{"mcpServers":{"outro":{"command":"x"}},"tema":"escuro"}"#,
+    )
+    .unwrap();
+
+    let out = install_json(&e, "cursor");
+    assert!(out.contains("✓ MCP adicionado"), "{out}");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cursor).unwrap()).unwrap();
+    assert_eq!(v["mcpServers"]["outro"]["command"], "x");
+    assert_eq!(v["tema"], "escuro");
+    assert_eq!(v["mcpServers"]["qmemory"]["args"][0], "mcp");
+    assert!(casa.join(".cursor/mcp.json.bak-qmemory").exists());
+
+    let out = install_json(&e, "cursor");
+    assert!(out.contains("já estava configurado"), "{out}");
+
+    // Arquivo novo e chaves aninhadas (OpenCode usa mcp.servers e o comando numa lista).
+    install_json(&e, "opencode");
+    let oc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(casa.join(".config/opencode/opencode.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(oc["mcp"]["servers"]["qmemory"]["type"], "local");
+    assert_eq!(oc["mcp"]["servers"]["qmemory"]["command"][1], "mcp");
+
+    install_json(&e, "copilot");
+    let cp: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(casa.join(".copilot/mcp-config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cp["mcpServers"]["qmemory"]["type"], "stdio");
+
+    install_json(&e, "gemini");
+    assert!(casa.join(".gemini/settings.json").exists());
+}
+
+#[test]
+fn install_json_leaves_jsonc_untouched() {
+    let e = Env::new();
+    let zed = e
+        .home
+        .parent()
+        .unwrap()
+        .join("casa/.config/zed/settings.json");
+    std::fs::create_dir_all(zed.parent().unwrap()).unwrap();
+    let original = "// configurações do Zed\n{ \"theme\": \"One Dark\" }\n";
+    std::fs::write(&zed, original).unwrap();
+    let out = install_json(&e, "zed");
+    assert!(out.contains("nada foi alterado"), "{out}");
+    assert!(out.contains("context_servers"), "{out}");
+    assert_eq!(std::fs::read_to_string(&zed).unwrap(), original);
+}

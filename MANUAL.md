@@ -268,11 +268,23 @@ Tudo passa pelo porteiro com a fonte `import` (confiança 0,5). A origem fica no
 qmemory install claude           # mostra o que faria
 qmemory install claude --apply   # MCP no Claude Code + hooks SessionStart e SessionEnd
 qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
+qmemory install claude-desktop --apply  # MCP no Claude Desktop
+qmemory install cursor --apply          # ~/.cursor/mcp.json
+qmemory install gemini --apply          # ~/.gemini/settings.json
+qmemory install copilot --apply         # ~/.copilot/mcp-config.json (Copilot CLI e VS Code)
+qmemory install opencode --apply        # ~/.config/opencode/opencode.json
+qmemory install zed --apply             # context_servers em ~/.config/zed/settings.json
 ```
 
 Com o hook, toda sessão do Claude Code começa com o bloco do `qmemory context`. O hook vai para o
 `settings.json` da pasta do Claude Code: `$CLAUDE_CONFIG_DIR` quando definido (quem usa mais de
-uma conta roda o `install` uma vez com cada valor), senão `~/.claude`. Qualquer outro
+uma conta roda o `install` uma vez com cada valor), senão `~/.claude`.
+
+Nos outros agentes, o `install` só acrescenta o servidor MCP (sem hooks): o agente consulta a
+memória pelas ferramentas `memory_recall` e `memory_context`. O resto do arquivo fica como estava,
+e a versão anterior vai para uma cópia `.bak-qmemory`. Se o arquivo tiver comentários (JSONC,
+comum no Zed e no OpenCode), nada é alterado e o comando mostra o trecho para colar à mão. O
+OpenCode e o Zed respeitam `$XDG_CONFIG_HOME`; o Copilot, `$COPILOT_HOME`. Qualquer outro
 cliente MCP usa o comando `qmemory mcp` (stdio).
 
 ### Resumo de fim de sessão
@@ -526,7 +538,7 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `team-server serve --dir P [--bind] [--port]` | Servidor HTTP da memória de um time sem git |
 | `team-server token add\|list\|remove` | Tokens do servidor (`--read-only` para só leitura) |
 | `ui [--no-open] [--port N] [--new]` | Painel web local para ver, editar e conferir |
-| `install claude\|codex [--apply]` | Liga aos agentes |
+| `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
 | `stats` | Números por loja e tipo |
 | `embed [--on\|--off] [--model M] [--rebuild]` | Busca semântica opcional (Ollama local) |
 | `reindex` | Refaz o índice a partir dos arquivos |

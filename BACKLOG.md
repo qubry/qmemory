@@ -23,7 +23,7 @@
 - [x] Relações tipadas entre memórias (`causes`, `fixes`, `contradicts`) e aviso de contradição (`relate`, `conflicts`, 11/12/2026)
 - [x] Painel no QStudio e no QAgents (ver, editar e conferir memórias) (`qmemory ui`; comando no QStudio, janela no QAgents; os dois registram o MCP sozinhos, 11/12/2026)
 - [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
-- [ ] Mais agentes no `install`: Cursor, Gemini CLI, OpenCode, Claude Desktop, VS Code Copilot, Zed (a maioria é só configurar o MCP)
+- [x] Mais agentes no `install`: Claude Desktop, Cursor, Gemini CLI, Copilot (CLI e VS Code), OpenCode, Zed; só MCP, preserva o arquivo, não mexe em JSONC (18/12/2026). Cursor e caminho do Zed sem confirmação na doc oficial; não testado nos agentes reais
 - [ ] Avaliação de recuperação: pasta `evals/` com perguntas e respostas esperadas, harness reproduzível e números publicados; rodar antes de mexer na busca
 - [ ] Usar as relações na busca: trazer vizinhos no grafo dos melhores resultados (fusão tipo RRF), medido pela avaliação
 - [ ] Comandos de operação: `doctor`, `status`, `backup`/`restore`, `uninstall`
@@ -34,7 +34,7 @@
 ## Depois
 
 - [x] CI e binários nas Releases (macOS arm64/x86_64, Linux x86_64/arm64) com checksums; o tap passa a usar os binários (v0.2.0, 11/12/2026)
-- [ ] Repasse no início da sessão (hook que injeta o que ficou pendente), se ainda não houver
+- [ ] Hooks de início de sessão nos outros agentes (o Claude Code já tem). Gemini CLI: `SessionStart` espera JSON com `hookSpecificOutput.additionalContext`, e o `context --hook` hoje imprime texto puro
 - [ ] Mais formas de instalar: Windows (Scoop), AUR, Nix, Docker
 - [ ] Usuários no `team-server`: token por pessoa, acesso por projeto, registro de quem gravou o quê (se algum time usar de verdade)
 - [ ] Visualização do grafo de relações no `qmemory ui`

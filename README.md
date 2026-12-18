@@ -87,9 +87,18 @@ O passo a passo completo, com exemplos de cada comando, está no **[Manual](MANU
 ```sh
 qmemory install claude --apply   # MCP no Claude Code + hook SessionStart com o contexto
 qmemory install codex --apply    # MCP no Codex (~/.codex/config.toml)
+qmemory install claude-desktop --apply  # MCP no Claude Desktop
+qmemory install cursor --apply          # ~/.cursor/mcp.json
+qmemory install gemini --apply          # ~/.gemini/settings.json
+qmemory install copilot --apply         # ~/.copilot/mcp-config.json (Copilot CLI e VS Code)
+qmemory install opencode --apply        # ~/.config/opencode/opencode.json
+qmemory install zed --apply             # context_servers em ~/.config/zed/settings.json
 ```
 
-Sem `--apply`, o comando só mostra o que faria. Qualquer outro cliente MCP usa `qmemory mcp`
+Sem `--apply`, o comando só mostra o que faria. Nos agentes além do Claude Code e do Codex, o
+`install` só acrescenta o servidor MCP, sem mexer no resto do arquivo, e guarda uma cópia
+(`.bak-qmemory`). Se o arquivo tiver comentários (JSONC), nada é alterado: o comando mostra o
+trecho para colar à mão. Qualquer outro cliente MCP usa `qmemory mcp`
 (stdio). O QStudio e o QAgents acham o qmemory instalado e registram o servidor sozinhos.
 
 Ferramentas MCP:
@@ -138,7 +147,7 @@ fica fora do git (`.gitignore`).
 | `import claude-md\|claude-memory\|obsidian` | Traz o que já existe (ver abaixo). `--dry-run`, `--scope`, `--json` |
 | `sync [--push]` | Git das lojas de projeto e de time |
 | `mcp` | Servidor MCP por stdio |
-| `install claude\|codex [--apply]` | Liga aos agentes |
+| `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
 | `stats` · `reindex` | Números · refaz o índice |
 
 IDs aceitam só o começo (a partir de 4 caracteres).
@@ -224,7 +233,8 @@ source of truth (git-friendly), a derived SQLite FTS5 index, four memory types
 (working/episodic/semantic/procedural), a write gatekeeper (secret redaction, importance and
 confidence gates, merge-on-write dedupe), provenance-weighted trust, token-budgeted context
 injection, a verify/feedback loop, and maintenance (TTL, confidence decay, dedupe). It speaks MCP
-over stdio (`qmemory mcp`) and installs into Claude Code and Codex with `qmemory install`. Teams
+over stdio (`qmemory mcp`) and installs into Claude Code, Codex, Claude Desktop, Cursor, Gemini CLI, GitHub Copilot, OpenCode and Zed
+with `qmemory install`. Teams
 share memory through a git repository (`qmemory sync`). No LLM calls, no network, no telemetry.
 The CLI and docs are in Brazilian Portuguese; contributions in English are welcome.
 

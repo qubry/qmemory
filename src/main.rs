@@ -397,8 +397,22 @@ enum VaultCmd {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Agent {
+    /// Claude Code: MCP e hooks de início e fim de sessão.
     Claude,
+    /// Codex: MCP em ~/.codex/config.toml.
     Codex,
+    /// Claude Desktop: MCP em claude_desktop_config.json.
+    ClaudeDesktop,
+    /// Cursor: MCP em ~/.cursor/mcp.json.
+    Cursor,
+    /// Gemini CLI: MCP em ~/.gemini/settings.json.
+    Gemini,
+    /// GitHub Copilot (CLI e VS Code): MCP em ~/.copilot/mcp-config.json.
+    Copilot,
+    /// OpenCode: MCP em ~/.config/opencode/opencode.json.
+    Opencode,
+    /// Zed: context_servers em ~/.config/zed/settings.json.
+    Zed,
 }
 
 fn main() {
@@ -445,6 +459,19 @@ fn run(cli: Cli) -> Result<()> {
             agent: Agent::Codex,
             apply,
         } => integrate::install_codex(apply),
+        Cmd::Install { agent, apply } => {
+            use integrate::JsonAgent as J;
+            let j = match agent {
+                Agent::ClaudeDesktop => J::ClaudeDesktop,
+                Agent::Cursor => J::Cursor,
+                Agent::Gemini => J::Gemini,
+                Agent::Copilot => J::Copilot,
+                Agent::Opencode => J::OpenCode,
+                Agent::Zed => J::Zed,
+                Agent::Claude | Agent::Codex => unreachable!("tratados acima"),
+            };
+            integrate::install_json(j, apply)
+        }
         Cmd::Init {
             project,
             team,

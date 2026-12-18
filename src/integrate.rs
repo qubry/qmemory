@@ -1,4 +1,4 @@
-//! Integrações: git (times) e agentes (Claude Code, Codex).
+//! Integrações: git (times) e agentes (Claude Code, Codex e os que usam MCP em JSON).
 
 use crate::store::{Scope, Store};
 use anyhow::{Context, Result, bail};
@@ -164,6 +164,161 @@ fn add_hook(v: &mut Value, event: &str, marker: &str, command: &str) -> Result<b
     }
     entries.push(json!({"hooks":[{"type":"command","command":command,"timeout":10}]}));
     Ok(true)
+}
+
+/// Agentes que só precisam do servidor MCP num arquivo JSON de configuração.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonAgent {
+    ClaudeDesktop,
+    Cursor,
+    Gemini,
+    Copilot,
+    OpenCode,
+    Zed,
+}
+
+/// Onde e como cada agente guarda os servidores MCP: arquivo, caminho de chaves até o
+/// objeto dos servidores e a entrada do qmemory.
+struct JsonTarget {
+    name: &'static str,
+    file: PathBuf,
+    keys: &'static [&'static str],
+    entry: Value,
+}
+
+fn home() -> Result<PathBuf> {
+    dirs::home_dir().context("sem pasta do usuário")
+}
+
+/// `$XDG_CONFIG_HOME` ou `~/.config` (o OpenCode e o Zed usam esta pasta também no macOS).
+fn xdg_config() -> Result<PathBuf> {
+    match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(v) => Ok(PathBuf::from(v)),
+        None => Ok(home()?.join(".config")),
+    }
+}
+
+fn json_target(agent: JsonAgent, exe: &str) -> Result<JsonTarget> {
+    let plain = json!({"command": exe, "args": ["mcp"]});
+    Ok(match agent {
+        JsonAgent::ClaudeDesktop => JsonTarget {
+            name: "Claude Desktop",
+            file: dirs::config_dir()
+                .context("sem pasta de configuração")?
+                .join("Claude/claude_desktop_config.json"),
+            keys: &["mcpServers"],
+            entry: plain,
+        },
+        JsonAgent::Cursor => JsonTarget {
+            name: "Cursor",
+            file: home()?.join(".cursor/mcp.json"),
+            keys: &["mcpServers"],
+            entry: plain,
+        },
+        JsonAgent::Gemini => JsonTarget {
+            name: "Gemini CLI",
+            file: home()?.join(".gemini/settings.json"),
+            keys: &["mcpServers"],
+            entry: plain,
+        },
+        JsonAgent::Copilot => JsonTarget {
+            name: "GitHub Copilot (CLI e VS Code)",
+            file: std::env::var_os("COPILOT_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .map_or_else(|| home().map(|h| h.join(".copilot")), Ok)?
+                .join("mcp-config.json"),
+            keys: &["mcpServers"],
+            entry: json!({"type": "stdio", "command": exe, "args": ["mcp"], "tools": ["*"]}),
+        },
+        JsonAgent::OpenCode => {
+            let dir = xdg_config()?.join("opencode");
+            let json_file = dir.join("opencode.json");
+            let jsonc = dir.join("opencode.jsonc");
+            JsonTarget {
+                name: "OpenCode",
+                file: if !json_file.exists() && jsonc.exists() {
+                    jsonc
+                } else {
+                    json_file
+                },
+                keys: &["mcp", "servers"],
+                entry: json!({"type": "local", "command": [exe, "mcp"]}),
+            }
+        }
+        JsonAgent::Zed => JsonTarget {
+            name: "Zed",
+            file: xdg_config()?.join("zed/settings.json"),
+            keys: &["context_servers"],
+            entry: plain,
+        },
+    })
+}
+
+/// Acrescenta o qmemory à configuração MCP de um agente que usa JSON. Não mexe no que já
+/// existe; se o arquivo tiver comentários (JSONC), só mostra o trecho para colar à mão.
+pub fn install_json(agent: JsonAgent, apply: bool) -> Result<()> {
+    let t = json_target(agent, &exe()?)?;
+    let mut snippet = json!({"qmemory": t.entry});
+    for k in t.keys.iter().rev() {
+        snippet = json!({ *k: snippet });
+    }
+    println!(
+        "{}: acrescentar em {}:\n{}",
+        t.name,
+        t.file.display(),
+        serde_json::to_string_pretty(&snippet)?
+    );
+    if !apply {
+        println!("\nNada foi alterado. Rode de novo com --apply para aplicar.");
+        return Ok(());
+    }
+    let mut v: Value = match std::fs::read_to_string(&t.file) {
+        Ok(text) if text.trim().is_empty() => json!({}),
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                println!(
+                    "! {} tem comentários ou não é JSON puro. Para não estragar o arquivo, \
+                     nada foi alterado: cole o trecho acima à mão.",
+                    t.file.display()
+                );
+                return Ok(());
+            }
+        },
+        Err(_) => json!({}),
+    };
+    let mut obj = v
+        .as_object_mut()
+        .with_context(|| format!("{} não é um objeto JSON", t.file.display()))?;
+    for k in t.keys {
+        obj = obj
+            .entry(*k)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .with_context(|| format!("`{k}` em {} não é um objeto", t.file.display()))?;
+    }
+    if obj.contains_key("qmemory") {
+        println!("✓ já estava configurado");
+        return Ok(());
+    }
+    obj.insert("qmemory".into(), t.entry);
+    if t.file.exists() {
+        let mut bak = t.file.clone().into_os_string();
+        bak.push(".bak-qmemory");
+        std::fs::copy(&t.file, &bak)?;
+        println!(
+            "  (cópia do arquivo anterior em {})",
+            PathBuf::from(bak).display()
+        );
+    }
+    std::fs::create_dir_all(t.file.parent().context("caminho sem pasta")?)?;
+    std::fs::write(&t.file, serde_json::to_string_pretty(&v)? + "\n")?;
+    println!("✓ MCP adicionado ao {}", t.name);
+    if agent == JsonAgent::ClaudeDesktop {
+        println!("  Feche e abra o Claude Desktop para carregar.");
+    }
+    Ok(())
 }
 
 /// Codex: servidor MCP em `~/.codex/config.toml`.
