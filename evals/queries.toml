@@ -1,0 +1,184 @@
+# Consultas da avaliação da busca (`qmemory eval`).
+#
+# `expect`: títulos das memórias certas, da mais importante para a menos.
+# `forbid`: títulos que não podem aparecer (expiradas, substituídas).
+# `category`: grupo no relatório.
+#   palavras   – a consulta usa as mesmas palavras da memória
+#   acentos    – a consulta vem sem acento
+#   flexao     – singular/plural, outra forma da palavra
+#   sinonimos  – outras palavras para a mesma ideia (a busca só por palavras costuma errar aqui)
+#   validade   – memórias expiradas ou substituídas não podem aparecer
+#   confianca  – entre duas parecidas, a mais confiável vem primeiro
+#   filtro     – consulta com filtro de tipo
+#
+# Consultas que hoje erram ficam aqui de propósito: mostram onde a busca precisa melhorar.
+
+now = "2026-12-01T12:00:00Z"
+
+# ---------------------------------------------------------------- palavras
+
+[[query]]
+q = "pnpm ou npm"
+expect = ["Projeto usa pnpm, nunca npm"]
+category = "palavras"
+
+[[query]]
+q = "rodar os testes"
+expect = ["Como rodar os testes"]
+category = "palavras"
+
+[[query]]
+q = "revisão de migração"
+expect = ["Migrações de banco precisam de revisão de duas pessoas", "Revisão de código exige um aprovador"]
+category = "palavras"
+
+[[query]]
+q = "criar migração"
+expect = ["Como criar uma migração"]
+category = "palavras"
+
+[[query]]
+q = "versão do postgres"
+expect = ["Banco é PostgreSQL 16"]
+category = "palavras"
+
+[[query]]
+q = "invalidar cache"
+expect = ["Como invalidar o cache de produtos", "Cache de catálogo expira em 5 minutos"]
+category = "palavras"
+
+[[query]]
+q = "idempotency key"
+expect = ["Pagamentos usam idempotency key", "Incidente: cobrança em dobro em 03/09"]
+category = "palavras"
+
+[[query]]
+q = "logs de produção"
+expect = ["Como ver os logs de produção", "Logs vão para o Loki"]
+category = "palavras"
+
+[[query]]
+q = "feature flag"
+expect = ["Feature flags no Unleash", "Como ligar uma feature flag"]
+category = "palavras"
+
+[[query]]
+q = "playwright"
+expect = ["Testes end-to-end com Playwright"]
+category = "palavras"
+
+[[query]]
+q = "ECONNREFUSED"
+expect = ["Erro ECONNREFUSED no teste de integração"]
+category = "palavras"
+
+[[query]]
+q = "reindexar meilisearch"
+expect = ["Busca de produtos usa Meilisearch"]
+category = "palavras"
+
+[[query]]
+q = "redis maxmemory"
+expect = ["Redis usa allkeys-lru", "Incidente: fila de e-mails parada em 12/11"]
+category = "palavras"
+
+# ---------------------------------------------------------------- acentos
+
+[[query]]
+q = "migracao revisao"
+expect = ["Migrações de banco precisam de revisão de duas pessoas"]
+category = "acentos"
+
+[[query]]
+q = "calculo do frete"
+expect = ["Frete calculado pelos Correios e por transportadora"]
+category = "acentos"
+
+[[query]]
+q = "producao staging"
+expect = ["Ambiente de staging"]
+category = "acentos"
+
+# ---------------------------------------------------------------- flexão
+
+[[query]]
+q = "cupom acumula"
+expect = ["Cupons não acumulam"]
+category = "flexao"
+
+[[query]]
+q = "teste instável"
+expect = ["Testes instáveis do checkout"]
+category = "flexao"
+
+[[query]]
+q = "nome da branch"
+expect = ["Padrão de nomes de branch"]
+category = "flexao"
+
+# ---------------------------------------------------------------- sinônimos
+
+[[query]]
+q = "qual gerenciador de pacotes usar"
+expect = ["Projeto usa pnpm, nunca npm"]
+category = "sinonimos"
+
+[[query]]
+q = "subir o ambiente de desenvolvimento"
+expect = ["Como rodar o projeto localmente"]
+category = "sinonimos"
+
+[[query]]
+q = "fuso horário"
+expect = ["Datas em UTC no banco"]
+category = "sinonimos"
+
+[[query]]
+q = "onde guardar senhas"
+expect = ["Credenciais ficam no gerenciador de segredos"]
+category = "sinonimos"
+
+[[query]]
+q = "cliente cobrado duas vezes"
+expect = ["Incidente: cobrança em dobro em 03/09", "Pagamentos usam idempotency key"]
+category = "sinonimos"
+
+# ---------------------------------------------------------------- validade
+
+[[query]]
+q = "versão do node"
+expect = ["Node 22 é a versão suportada"]
+forbid = ["Node 20 é a versão suportada"]
+category = "validade"
+
+[[query]]
+q = "congelamento de deploy"
+expect = ["Congelamento de deploy na Black Friday"]
+forbid = ["Congelamento de deploy no Natal de 2025"]
+category = "validade"
+
+# ---------------------------------------------------------------- confiança
+
+[[query]]
+q = "como fazer deploy"
+expect = ["Deploy em produção"]
+category = "confianca"
+
+[[query]]
+q = "deploy do notebook"
+expect = ["Deploy em produção"]
+category = "confianca"
+
+# ---------------------------------------------------------------- filtro
+
+[[query]]
+q = "testes"
+kinds = ["procedural"]
+expect = ["Como rodar os testes", "Testes end-to-end com Playwright"]
+category = "filtro"
+
+[[query]]
+q = "incidente"
+kinds = ["episodic"]
+expect = ["Incidente: fila de e-mails parada em 12/11", "Incidente: cobrança em dobro em 03/09"]
+category = "filtro"

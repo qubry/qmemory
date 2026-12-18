@@ -24,7 +24,7 @@
 - [x] Painel no QStudio e no QAgents (ver, editar e conferir memórias) (`qmemory ui`; comando no QStudio, janela no QAgents; os dois registram o MCP sozinhos, 11/12/2026)
 - [x] Servidor HTTP opcional para times sem git (`team-server` e `init --team --url`, sincronização em três vias, 11/12/2026)
 - [x] Mais agentes no `install`: Claude Desktop, Cursor, Gemini CLI, Copilot (CLI e VS Code), OpenCode, Zed; só MCP, preserva o arquivo, não mexe em JSONC (18/12/2026). Cursor e caminho do Zed sem confirmação na doc oficial; não testado nos agentes reais
-- [ ] Avaliação de recuperação: pasta `evals/` com perguntas e respostas esperadas, harness reproduzível e números publicados; rodar antes de mexer na busca
+- [x] Avaliação de recuperação: `qmemory eval`, corpus fictício em `evals/` (41 memórias, 30 consultas), data fixa, linha de base checada no `cargo test`; geral top1 0,77 · MRR 0,81, sinônimos 0,10 (18/12/2026). Próximo: aumentar o corpus com distrações parecidas
 - [ ] Usar as relações na busca: trazer vizinhos no grafo dos melhores resultados (fusão tipo RRF), medido pela avaliação
 - [ ] Comandos de operação: `doctor`, `status`, `backup`/`restore`, `uninstall`
 - [ ] Plugin no marketplace do Claude Code e do Codex

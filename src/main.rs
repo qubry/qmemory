@@ -3,6 +3,7 @@
 mod config;
 mod embed;
 mod engine;
+mod eval;
 mod import;
 mod index;
 mod integrate;
@@ -268,6 +269,24 @@ enum Cmd {
         #[arg(long)]
         apply: bool,
     },
+    /// Avalia a busca com um corpus fixo e consultas com resposta esperada (para quem mexe
+    /// no qmemory; não toca na sua memória).
+    Eval {
+        /// Pasta com `corpus/` e `queries.toml`.
+        #[arg(default_value = "evals")]
+        dir: PathBuf,
+        /// Falha (código 1) se alguma métrica ficar abaixo da linha de base deste arquivo.
+        #[arg(long)]
+        check: Option<PathBuf>,
+        /// Grava as métricas gerais como nova linha de base neste arquivo.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Mostra cada consulta, não só as que erraram.
+        #[arg(short, long)]
+        verbose: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Números da memória.
     Stats {
         #[arg(long)]
@@ -451,6 +470,13 @@ fn run(cli: Cli) -> Result<()> {
             open: !no_open,
             new,
         }),
+        Cmd::Eval {
+            dir,
+            check,
+            save,
+            verbose,
+            json,
+        } => cmd_eval(&dir, check, save, verbose, json),
         Cmd::Install {
             agent: Agent::Claude,
             apply,
@@ -1407,6 +1433,100 @@ fn cmd_init(
                 "  dica: transforme a pasta num repositório git com remoto para o time sincronizar (qmemory sync)"
             );
         }
+    }
+    Ok(())
+}
+
+fn cmd_eval(
+    dir: &std::path::Path,
+    check: Option<PathBuf>,
+    save: Option<PathBuf>,
+    verbose: bool,
+    json: bool,
+) -> Result<()> {
+    let r = eval::run(dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+    } else {
+        println!(
+            "{} memórias, {} consultas (top {})\n",
+            r.memories,
+            r.queries,
+            eval::K
+        );
+        println!(
+            "{:<14} {:>6} {:>8} {:>6} {:>8} {:>10}",
+            "grupo", "top1", "recall@5", "MRR", "nDCG@10", "proibidas"
+        );
+        let line = |name: &str, m: &eval::Metrics| {
+            println!(
+                "{:<14} {:>6.3} {:>8.3} {:>6.3} {:>8.3} {:>10}",
+                name, m.top1, m.recall5, m.mrr, m.ndcg10, m.forbidden
+            )
+        };
+        for (k, m) in &r.by_category {
+            line(k, m);
+        }
+        line("geral", &r.overall);
+        let shown: Vec<_> = r
+            .results
+            .iter()
+            .filter(|q| verbose || q.metrics.top1 < 1.0 || !q.forbidden.is_empty())
+            .collect();
+        if !shown.is_empty() {
+            println!(
+                "\n{}",
+                if verbose {
+                    "Consultas:"
+                } else {
+                    "Consultas sem a resposta certa em primeiro:"
+                }
+            );
+        }
+        for q in shown {
+            let ranks: Vec<String> = q
+                .ranks
+                .iter()
+                .map(|r| r.map_or("-".into(), |r| r.to_string()))
+                .collect();
+            println!(
+                "  [{}] {:?}  posições: {}",
+                q.category,
+                q.q,
+                ranks.join(", ")
+            );
+            for (t, r) in q.expect.iter().zip(&q.ranks) {
+                if r.is_none() {
+                    println!("      faltou: {t}");
+                }
+            }
+            if let Some(first) = q.got.first()
+                && !q.expect.contains(first)
+            {
+                println!("      veio em 1º: {first}");
+            }
+            for t in &q.forbidden {
+                println!("      ✗ proibida apareceu: {t}");
+            }
+        }
+    }
+    if let Some(path) = save {
+        std::fs::write(&path, serde_json::to_string_pretty(&r.overall)? + "\n")?;
+        eprintln!("linha de base gravada em {}", path.display());
+    }
+    if let Some(path) = check {
+        let base: eval::Metrics = serde_json::from_str(
+            &std::fs::read_to_string(&path).with_context(|| format!("sem {}", path.display()))?,
+        )?;
+        let drops = eval::regressions(&r.overall, &base);
+        if !drops.is_empty() {
+            bail!(
+                "a busca piorou em relação a {}: {}",
+                path.display(),
+                drops.join("; ")
+            );
+        }
+        eprintln!("✓ nenhuma métrica abaixo de {}", path.display());
     }
     Ok(())
 }

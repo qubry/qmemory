@@ -540,6 +540,7 @@ O qmemory é a camada de memória que os outros apps da [Qubry](https://qubry.de
 | `ui [--no-open] [--port N] [--new]` | Painel web local para ver, editar e conferir |
 | `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
 | `stats` | Números por loja e tipo |
+| `eval [PASTA] [--check ARQ] [--save ARQ]` | Mede a busca com um corpus fixo (para quem mexe no qmemory; veja `evals/README.md`) |
 | `embed [--on\|--off] [--model M] [--rebuild]` | Busca semântica opcional (Ollama local) |
 | `reindex` | Refaz o índice a partir dos arquivos |
 

@@ -1513,3 +1513,22 @@ fn install_json_leaves_jsonc_untouched() {
     assert!(out.contains("context_servers"), "{out}");
     assert_eq!(std::fs::read_to_string(&zed).unwrap(), original);
 }
+
+#[test]
+fn retrieval_eval_does_not_regress() {
+    // A avaliação roda numa pasta temporária própria e não depende da memória do Env.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("evals");
+    let out = Command::new(env!("CARGO_BIN_EXE_qmemory"))
+        .arg("eval")
+        .arg(&dir)
+        .arg("--check")
+        .arg(dir.join("baseline.json"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

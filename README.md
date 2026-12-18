@@ -149,6 +149,7 @@ fica fora do git (`.gitignore`).
 | `mcp` | Servidor MCP por stdio |
 | `install AGENTE [--apply]` | Liga aos agentes: `claude`, `codex`, `claude-desktop`, `cursor`, `gemini`, `copilot`, `opencode`, `zed` |
 | `stats` · `reindex` | Números · refaz o índice |
+| `eval [PASTA] [--check ARQ]` | Mede a qualidade da busca com o corpus de `evals/` |
 
 IDs aceitam só o começo (a partir de 4 caracteres).
 
@@ -203,6 +204,9 @@ confiança = confiança gravada × 0,5^(idade / meia-vida do tipo) × peso da fo
 Meia-vida: working 1 dia, episodic 30, semantic 180, procedural 365. Peso da fonte: user 1,0,
 agent 0,75, tool 0,65, import 0,55. Pesos e limites ficam em `~/.qmemory/config.toml`; veja
 [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
+
+A qualidade da busca é medida com um corpus fixo e consultas com resposta esperada
+(`qmemory eval`); os números e o método estão em [evals/README.md](evals/README.md).
 
 ## Segurança
 

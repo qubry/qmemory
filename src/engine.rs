@@ -166,7 +166,11 @@ pub struct MaintenanceAction {
 
 impl Engine {
     pub fn open(cwd: &Path) -> Result<Engine> {
-        let home = config::home()?;
+        Engine::open_at(config::home()?, cwd)
+    }
+
+    /// Abre com uma pasta do qmemory explícita (a avaliação usa uma pasta temporária).
+    pub fn open_at(home: PathBuf, cwd: &Path) -> Result<Engine> {
         let cfg = Config::load(&home)?;
         let stores = store::discover(&cfg, &home, cwd);
         let mut index = Index::open(&home.join("index.db"))?;
@@ -767,7 +771,18 @@ impl Engine {
         only: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Hit>> {
-        let now = Utc::now();
+        self.recall_at(Utc::now(), query, kinds, only, limit)
+    }
+
+    /// `recall` com o relógio fixo: a avaliação usa uma data fixa para dar sempre o mesmo resultado.
+    pub fn recall_at(
+        &self,
+        now: DateTime<Utc>,
+        query: &str,
+        kinds: &[Kind],
+        only: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
         let rc = &self.cfg.recall;
         let roots = self.roots(only)?;
         let mut raw = self.index.search(query, &roots, kinds, 300)?;
