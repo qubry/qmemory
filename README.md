@@ -233,7 +233,7 @@ A qualidade da busca é medida com um corpus fixo e consultas com resposta esper
   de sessão e impede que agentes gravem memória citando esses caminhos.
 - Nada sai da sua máquina. O `sync` usa o seu git e os seus remotos.
 
-Encontrou um problema de segurança? Fale direto com o autor em [edgo.app.br](https://edgo.app.br),
+Encontrou um problema de segurança? Fale direto com o autor em [edersonmelo.com](https://edersonmelo.com),
 sem abrir issue pública.
 
 ## Família Qubry
