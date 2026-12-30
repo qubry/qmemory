@@ -13,7 +13,7 @@
 
 Agentes de IA esquecem tudo quando a sessão acaba. O **qmemory** guarda o que vale a pena lembrar
 (fatos, preferências, receitas, o que aconteceu) e devolve só o que cabe e o que é confiável na
-próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents ou qualquer cliente MCP.
+próxima sessão, seja qual for o agente: Claude Code, Codex, Qubry Studio, Studio Agents ou qualquer cliente MCP.
 
 - **Arquivos que são seus.** Cada memória é um `.md` com metadados no topo. Dá para ler, editar,
   revisar em PR e versionar no git. O índice (SQLite FTS5) é derivado e se refaz sozinho.
@@ -35,7 +35,7 @@ próxima sessão, seja qual for o agente: Claude Code, Codex, QStudio, QAgents o
   time é um repositório git próprio, sincronizado com `qmemory sync`.
 - **Zero LLM, zero nuvem, zero telemetria.** Um binário em Rust. Nenhuma chamada de rede por
   padrão. Busca semântica com embeddings locais (Ollama) e servidor de time sem git são opcionais.
-- **Painel local** (`qmemory ui`) para ver, editar e conferir memórias; o QStudio e o QAgents
+- **Painel local** (`qmemory ui`) para ver, editar e conferir memórias; o Qubry Studio e o Studio Agents
   abrem o mesmo painel.
 
 ## Instalação
@@ -107,7 +107,7 @@ Sem `--apply`, o comando só mostra o que faria. Nos agentes além do Claude Cod
 `install` só acrescenta o servidor MCP, sem mexer no resto do arquivo, e guarda uma cópia
 (`.bak-qmemory`). Se o arquivo tiver comentários (JSONC), nada é alterado: o comando mostra o
 trecho para colar à mão. Qualquer outro cliente MCP usa `qmemory mcp`
-(stdio). O QStudio e o QAgents acham o qmemory instalado e registram o servidor sozinhos.
+(stdio). O Qubry Studio e o Studio Agents acham o qmemory instalado e registram o servidor sozinhos.
 
 Ferramentas MCP:
 
@@ -238,8 +238,8 @@ sem abrir issue pública.
 
 ## Família Qubry
 
-O qmemory é o primeiro projeto de código aberto da [Qubry](https://qubry.dev), ao lado do QStudio,
-QAgents, QTerminal, QCountCode e QDBLite.
+O qmemory é o primeiro projeto de código aberto da [Qubry](https://qubry.dev), ao lado do Qubry Studio,
+Studio Agents, Qubry Runtime, QCountCode e QDBLite.
 
 ## English
 
